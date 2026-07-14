@@ -1,6 +1,8 @@
 {
   "name": "space",
-  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspaces/space",
   "features": {
     "ghcr.io/devcontainers/features/git:1": {}
   },
@@ -9,6 +11,9 @@
     "5173": {
       "label": "React Router Dev Server",
       "onAutoForward": "notify"
+    },
+    "7880": {
+      "onAutoForward": "ignore"
     }
   },
   "customizations": {

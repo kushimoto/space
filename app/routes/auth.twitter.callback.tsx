@@ -1,0 +1,115 @@
+// app/routes/auth.twitter.callback.tsx
+import { redirect, data } from "react-router";
+import { getSession, commitSession } from "~/utils/session.server";
+import { db } from "~/utils/db.server";
+import type { Route } from "./+types/auth.twitter.callback";
+
+export async function loader({ request }: Route.LoaderArgs) {
+  const url = new URL(request.url);
+  const code = url.searchParams.get("code");
+  const state = url.searchParams.get("state");
+
+  const session = await getSession(request.headers.get("Cookie"));
+  const savedState = session.get("oauth_state");
+  const codeVerifier = session.get("oauth_code_verifier");
+
+  if (!code || !state || state !== savedState || !codeVerifier) {
+    throw data("認証セッションがタイムアウトしたか、不正なリクエストです。", { status: 400 });
+  }
+
+  const credentials = Buffer.from(`${process.env.TWITTER_CLIENT_ID}:${process.env.TWITTER_CLIENT_SECRET}`).toString("base64");
+
+  const tokenResponse = await fetch("https://api.twitter.com/2/oauth2/token", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Authorization: `Basic ${credentials}`,
+    },
+    body: new URLSearchParams({
+      code,
+      grant_type: "authorization_code",
+      redirect_uri: process.env.TWITTER_CALLBACK_URL!,
+      code_verifier: codeVerifier,
+    }),
+  });
+
+  const tokenData = await tokenResponse.json();
+  if (!tokenResponse.ok) throw data("Xのトークン取得に失敗しました。", { status: 500 });
+
+  const userResponse = await fetch("https://api.twitter.com/2/users/me?user.fields=profile_image_url", {
+    headers: { Authorization: `Bearer ${tokenData.access_token}` },
+  });
+
+  const userData = await userResponse.json();
+  if (!userResponse.ok) throw data("Xのユーザー情報取得に失敗しました。", { status: 500 });
+
+  const xId = userData.data.id;
+  
+  const xUser = {
+    xId: xId,
+    username: userData.data.username,
+    name: userData.data.name,
+    profileImageUrl: userData.data.profile_image_url,
+  };
+
+  // セッションにXユーザー情報を格納
+  session.set("xUser", xUser);
+
+  // 🔑【追加】後で手動更新ボタンを押した時に使うため、アクセストークンをセッションに握らせる
+  session.set("accessToken", tokenData.access_token);
+
+  // 🔍 既にDBに存在するユーザー（既存ホスト）か確認
+  const existingUser = await db.user.findUnique({
+    where: { xId: xId },
+  });
+
+  session.unset("oauth_state");
+  session.unset("oauth_code_verifier");
+
+  // 本来ユーザーが行きたかった遷移先URLを取得
+  const redirectTo = session.get("auth_redirect_to") || "/spaces";
+
+  if (existingUser) {
+    // 👑 1. 既存のホスト：裏でアカウント情報を最新にしてそのまま通過
+    const user = await db.user.update({
+      where: { xId: xId },
+      data: {
+        name: xUser.name,
+        username: xUser.username,
+        profileImageUrl: xUser.profileImageUrl,
+      },
+    });
+    session.set("userId", user.id);
+    session.unset("auth_redirect_to");
+    console.log(`[AUTH] 既存ホスト (@${xUser.username}) の情報をDBで更新しました。`);
+
+    return redirect(redirectTo, {
+      headers: { "Set-Cookie": await commitSession(session) },
+    });
+
+  } else {
+    // 👥 2. 新規ユーザーの場合：
+    session.unset("userId"); 
+
+    // 💡【超精密判定】URLが「/spaces/任意の文字列」になっているかチェック
+    // 例: "/spaces/123" や "/spaces/my-room" など、特定の個別スペースへ向かっている場合
+    const isGoingToSpecificSpace = /^\/spaces\/.+/.test(redirectTo) && redirectTo !== "/spaces/new";
+
+    if (isGoingToSpecificSpace) {
+      // 🎧 一般ゲスト確定：パスワード登録画面を完全にスキップして、参加したかったスペースへ直行！
+      session.unset("auth_redirect_to");
+      console.log(`[AUTH] 新規ゲスト (@${xUser.username}) が特定スペース (${redirectTo}) へアクセスしたため、画面をスキップして直接通します。`);
+      
+      return redirect(redirectTo, {
+        headers: { "Set-Cookie": await commitSession(session) },
+      });
+    } else {
+      // 👑 管理者登録の可能性大（特定の部屋ではなく、ログイン画面や一覧から新しく入ってきた）
+      // パスワード入力（新規ホスト登録）画面へ誘導します
+      console.log(`[AUTH] 新規ホスト候補 (@${xUser.username}) を検出。登録確認画面へ送ります。`);
+      return redirect("/auth/verify-admin", {
+        headers: { "Set-Cookie": await commitSession(session) },
+      });
+    }
+  }
+}

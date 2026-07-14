@@ -1,0 +1,30 @@
+services:
+  # 1. React Router を動かす開発コンテナ
+  app:
+    image: mcr.microsoft.com/devcontainers/javascript-node:22
+    volumes:
+      - ..:/workspaces/space:cached
+    command: sleep infinity
+    ports:
+      - "5173:5173"
+
+  # 2. ローカルで動く LiveKit メディアサーバー
+  livekit:
+    image: livekit/livekit-server:latest
+    # --dev: 開発モード (APIキーが devkey、シークレットが secret に固定されます)
+    # --node-ip 127.0.0.1: ホストPCのブラウザと正しくWebRTC(UDP)通信するための設定
+    environment:
+      LIVEKIT_KEYS: "spacekey: 153c3678fdbb57e606eb615f47c4f5146f3fa64b42b441fd10855f55809d6c57"
+    ports:
+      - "7880:7880"                 # HTTP / WebSocket 通信用
+      - "7881:7881"                 # TCP フォールバック用
+      - "50000-50050:50000-50050/udp" # 音声データ（WebRTC）通信用
+
+  database:
+    image: docker.io/library/postgres:17.6
+    environment:
+      POSTGRES_USER: space
+      POSTGRES_PASSWORD: space
+      POSTRES_DB: space
+    volumes:
+      - ../data/db:/var/lib/postgresql/data

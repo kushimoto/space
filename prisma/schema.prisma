@@ -1,0 +1,57 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+// prisma/schema.prisma
+
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+model User {
+  id                String       @id @default(cuid())
+  xId               String       @unique // XのユーザーID
+  username          String       @unique // Xのスクリーンネーム（@以降）
+  name              String
+  profileImageUrl   String
+  followingUpdatedAt DateTime?   // フォローリストの最終同期日時
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  // 🏠 スペースのリレーション
+  spaces            Space[]
+  
+  // 👥 【追加】フォローしているターゲットたち（1対多のリレーション）
+  followings        XFollowing[] @relation("UserFollowings")
+}
+
+model XFollowing {
+  id        String   @id @default(cuid())
+  hostXId   String   // ホストのX ID
+  targetXId String   // フォローされている人のX ID
+  createdAt DateTime @default(now())
+
+  // 🔗 【追加】Userモデルとのリレーション定義
+  // hostXId が User の xId を参照するように紐付けます
+  host      User     @relation("UserFollowings", fields: [hostXId], references: [xId], onDelete: Cascade)
+
+  // 🚨 複合ユニークインデックス：同じホストが同じ人を重複して登録しないように
+  @@unique([hostXId, targetXId])
+  // パフォーマンス向上のためのインデックス
+  @@index([hostXId])
+}
+
+// Spaceモデルなどは既存のままでOKです
+model Space {
+  id        String   @id @default(uuid())
+  name      String
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
