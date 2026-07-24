@@ -4,13 +4,22 @@
   "service": "app",
   "workspaceFolder": "/workspaces/space",
   "features": {
-    "ghcr.io/devcontainers/features/git:1": {}
+    "ghcr.io/devcontainers/features/git:1": {},
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1": {}
   },
+  "mounts": [
+    "source=claude-code-config-${devcontainerId},target=/home/node/.claude,type=volume"
+  ],
+  "postCreateCommand": "sudo chown -R node:node /home/node/.claude",
   "forwardPorts": [5173],
   "portsAttributes": {
     "5173": {
       "label": "React Router Dev Server",
       "onAutoForward": "notify"
+    },
+    "9200": {
+      "label": "OpenSearch REST API",
+      "onAutoForward": "ignore"
     },
     "7880": {
       "onAutoForward": "ignore"
@@ -21,7 +30,8 @@
       "extensions": [
         "dbaeumer.vscode-eslint",
         "esbenp.prettier-vscode",
-        "bradlc.vscode-tailwindcss"
+        "bradlc.vscode-tailwindcss",
+        "anthropic.claude-code"
       ]
     }
   },

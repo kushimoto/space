@@ -10,4 +10,9 @@ export default [
     route("auth/signout", "routes/auth.signout.tsx"),
     route("auth/verify-admin", "routes/auth.verify-admin.tsx"),
     route("spaces", "routes/spaces.tsx"),
+    route("following", "routes/following.tsx"),
+    route("account", "routes/account.tsx"),
+    route("admin", "routes/admin.tsx"),
+    route("admin/logs", "routes/admin.logs.tsx"),
+    route("livekit/webhook", "routes/livekit.webhook.tsx"),
 ] satisfies RouteConfig;

@@ -1,7 +1,9 @@
 // app/routes/auth.twitter.callback.tsx
 import { redirect, data } from "react-router";
 import { getSession, commitSession } from "~/utils/session.server";
+import { SPACE_PATH_RE } from "~/utils/routing";
 import { db } from "~/utils/db.server";
+import { logOperation } from "~/utils/log.server";
 import type { Route } from "./+types/auth.twitter.callback";
 
 export async function loader({ request }: Route.LoaderArgs) {
@@ -14,6 +16,12 @@ export async function loader({ request }: Route.LoaderArgs) {
   const codeVerifier = session.get("oauth_code_verifier");
 
   if (!code || !state || state !== savedState || !codeVerifier) {
+    await logOperation({
+      request,
+      action: "auth.callback",
+      outcome: "failure",
+      message: "OAuth state 不一致またはセッション欠落（code/state/codeVerifier 検証失敗）",
+    });
     throw data("認証セッションがタイムアウトしたか、不正なリクエストです。", { status: 400 });
   }
 
@@ -81,7 +89,13 @@ export async function loader({ request }: Route.LoaderArgs) {
     });
     session.set("userId", user.id);
     session.unset("auth_redirect_to");
-    console.log(`[AUTH] 既存ホスト (@${xUser.username}) の情報をDBで更新しました。`);
+
+    await logOperation({
+      request,
+      action: "auth.login",
+      outcome: "success",
+      target: { type: "user", id: user.id, name: user.username },
+    });
 
     return redirect(redirectTo, {
       headers: { "Set-Cookie": await commitSession(session) },
@@ -93,20 +107,30 @@ export async function loader({ request }: Route.LoaderArgs) {
 
     // 💡【超精密判定】URLが「/spaces/任意の文字列」になっているかチェック
     // 例: "/spaces/123" や "/spaces/my-room" など、特定の個別スペースへ向かっている場合
-    const isGoingToSpecificSpace = /^\/spaces\/.+/.test(redirectTo) && redirectTo !== "/spaces/new";
+    const isGoingToSpecificSpace = SPACE_PATH_RE.test(redirectTo);
 
     if (isGoingToSpecificSpace) {
       // 🎧 一般ゲスト確定：パスワード登録画面を完全にスキップして、参加したかったスペースへ直行！
       session.unset("auth_redirect_to");
-      console.log(`[AUTH] 新規ゲスト (@${xUser.username}) が特定スペース (${redirectTo}) へアクセスしたため、画面をスキップして直接通します。`);
-      
+
+      await logOperation({
+        request,
+        action: "auth.guest",
+        outcome: "success",
+        detail: { path: redirectTo },
+      });
+
       return redirect(redirectTo, {
         headers: { "Set-Cookie": await commitSession(session) },
       });
     } else {
       // 👑 管理者登録の可能性大（特定の部屋ではなく、ログイン画面や一覧から新しく入ってきた）
       // パスワード入力（新規ホスト登録）画面へ誘導します
-      console.log(`[AUTH] 新規ホスト候補 (@${xUser.username}) を検出。登録確認画面へ送ります。`);
+      await logOperation({
+        request,
+        action: "auth.host-candidate",
+        outcome: "attempt",
+      });
       return redirect("/auth/verify-admin", {
         headers: { "Set-Cookie": await commitSession(session) },
       });

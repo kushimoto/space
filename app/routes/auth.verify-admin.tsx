@@ -1,7 +1,10 @@
 // app/routes/auth.verify-admin.tsx
 import { redirect, data, Form, useActionData, useLoaderData } from "react-router";
+import { KeyIcon, ExclamationTriangleIcon, SpeakerWaveIcon } from "@heroicons/react/24/outline";
 import { getSession, commitSession } from "~/utils/session.server";
-import { db } from "~/utils/db.server";
+import { SPACE_PATH_RE } from "~/utils/routing";
+import { consumeTokenAndLogin } from "~/utils/registration.server";
+import { logOperation } from "~/utils/log.server";
 import type { Route } from "./+types/auth.verify-admin";
 
 export async function loader({ request }: Route.LoaderArgs) {
@@ -21,7 +24,7 @@ export async function action({ request }: Route.ActionArgs) {
   const session = await getSession(request.headers.get("Cookie"));
   const xUser = session.get("xUser");
 
-  if (!xUser) return redirect("/login");
+  if (!xUser) return redirect("/signup");
 
   const formData = await request.formData();
   const intent = formData.get("intent");
@@ -29,39 +32,36 @@ export async function action({ request }: Route.ActionArgs) {
 
   // 👥 パターンA：一般ゲストとして進む（参加したかったスペースへ流す）
   if (intent === "guest") {
-    session.unset("userId"); 
+    session.unset("userId");
     session.unset("auth_redirect_to");
-    console.log(`[AUTH] 新規ユーザー (@${xUser.username}) がゲストとして通過。目的のURLへリダイレクト: ${redirectTo}`);
-    
+
+    await logOperation({
+      request,
+      action: "auth.guest",
+      outcome: "success",
+      detail: { path: redirectTo },
+    });
+
     return redirect(redirectTo, {
       headers: { "Set-Cookie": await commitSession(session) },
     });
   }
 
-  // 👑 パターンB：管理者としてアカウントを作成する
-  const password = formData.get("password");
+  // 👑 パターンB：ホストとしてアカウントを作成する（使い捨て登録トークンを消費。共通処理）
+  const code = formData.get("code");
 
-  if (password !== process.env.SERVER_ADMIN_PASSWORD) {
-    return data({ error: "管理者パスワードが正しくありません。" }, { status: 400 });
+  const outcome = await consumeTokenAndLogin({ request, session, code, xUser });
+  if (!outcome.ok) {
+    return data({ error: "登録コードが無効か、期限切れです。管理者に発行を依頼してください。" }, { status: 400 });
   }
 
-  // パスワード正解：DBにホストとしてアカウントを新規作成
-  const user = await db.user.create({
-    data: {
-      xId: xUser.xId,
-      name: xUser.name,
-      username: xUser.username,
-      profileImageUrl: xUser.profileImageUrl,
-    },
-  });
-
-  session.set("userId", user.id);
+  // この経路固有: 認証後の戻り先を掃除する。
   session.unset("auth_redirect_to");
-  console.log(`[AUTH] 新規ホスト (@${xUser.username}) のアカウントをDBに新規作成しました！`);
 
-  // 管理者の場合はスペース作成画面、または元の画面へ
-  const adminRedirect = redirectTo === "/spaces" ? "/spaces/new" : redirectTo;
-  return redirect(adminRedirect, {
+  // 管理者の場合はスペース一覧（作成フォームあり）、または元々行きたかった画面へ。
+  // ※ かつては "/spaces/new" へ飛ばしていたが、そのルートは存在せず
+  //   "/spaces/$id"(id="new") に一致して「部屋が見つかりません」になるため一覧へ。
+  return redirect(redirectTo, {
     headers: { "Set-Cookie": await commitSession(session) },
   });
 }
@@ -71,16 +71,16 @@ export default function VerifyAdmin() {
   const actionData = useActionData<typeof action>();
 
   // 戻り先が個別スペースならそのURLを、なければ「トップページ」等のテキスト表現に
-  const isSpecificSpace = /^\/spaces\/.+/.test(redirectTo) && redirectTo !== "/spaces/new";
+  const isSpecificSpace = SPACE_PATH_RE.test(redirectTo);
 
   return (
     <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center p-4">
       <div className="max-w-md w-full bg-slate-800 border border-slate-700 p-8 rounded-xl shadow-2xl space-y-6">
         <div className="text-center space-y-2">
-          <div className="text-3xl">🔑</div>
+          <KeyIcon className="w-9 h-9 mx-auto text-indigo-400" aria-hidden="true" />
           <h1 className="text-xl font-bold text-slate-100">アカウント作成の確認</h1>
           <p className="text-xs text-slate-400">
-            当サーバーでスペースを主催（ホストアカウント作成）するには、管理者パスワードが必要です。
+            当サーバーでスペースを主催（ホストアカウント作成）するには、管理者が発行した登録コードが必要です。
           </p>
         </div>
 
@@ -89,18 +89,20 @@ export default function VerifyAdmin() {
           <input type="hidden" name="intent" value="admin" />
           <div>
             <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-              スペースを主催する（サーバー管理者パスワード）
+              スペースを主催する（登録コード）
             </label>
             <input
-              type="password"
-              name="password"
-              placeholder="••••••••"
+              type="text"
+              name="code"
+              placeholder="XXXX-XXXX-XXXX-XXXX"
               required
-              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 text-sm text-white placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
+              autoComplete="off"
+              autoCapitalize="characters"
+              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 text-sm text-white placeholder-slate-600 font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
             />
             {actionData?.error && (
               <p className="text-xs text-rose-400 mt-2 flex items-center gap-1">
-                ⚠️ {actionData.error}
+                <ExclamationTriangleIcon className="w-4 h-4 shrink-0" aria-hidden="true" /> {actionData.error}
               </p>
             )}
           </div>
@@ -109,7 +111,7 @@ export default function VerifyAdmin() {
             type="submit"
             className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-3 rounded-lg transition-all text-sm shadow-md active:scale-[0.99]"
           >
-            パスワードを検証してホストアカウント作成
+            登録コードでホストアカウントを作成
           </button>
         </Form>
 
@@ -125,9 +127,10 @@ export default function VerifyAdmin() {
           <input type="hidden" name="intent" value="guest" />
           <button
             type="submit"
-            className="w-full bg-slate-700 hover:bg-slate-600 text-slate-200 font-medium py-3 rounded-lg transition-all text-sm border border-slate-600 active:scale-[0.99]"
+            className="w-full inline-flex items-center justify-center gap-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 font-medium py-3 rounded-lg transition-all text-sm border border-slate-600 active:scale-[0.99]"
           >
-            {isSpecificSpace ? "🎧 アカウントを作らずに元のスペースに参加する" : "🎧 アカウントを作らずにゲストとして進む"}
+            <SpeakerWaveIcon className="w-5 h-5 shrink-0" aria-hidden="true" />
+            {isSpecificSpace ? "アカウントを作らずに元のスペースに参加する" : "アカウントを作らずにゲストとして進む"}
           </button>
         </Form>
       </div>

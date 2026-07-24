@@ -8,3 +8,6 @@
 
 /generated/prisma
 /data/
+
+# 配布用アーカイブ（巨大バイナリ。リポジトリに含めない）
+/space.tar.gz

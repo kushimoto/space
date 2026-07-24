@@ -1,17 +1,10 @@
 // app/utils/session.server.ts
 import { createCookieSessionStorage } from "react-router";
 import crypto from "crypto";
+import { SESSION_COOKIE } from "./session-config.server.js";
 
-export const sessionStorage = createCookieSessionStorage({
-  cookie: {
-    name: "__x_space_session",
-    sameSite: "lax",
-    path: "/",
-    httpOnly: true,
-    secrets: [process.env.SESSION_SECRET || "super-secret-key-1234"],
-    secure: process.env.NODE_ENV === "production",
-  },
-});
+// Cookie 設定は session-config.server.js が単一の真実（access-log.server.js と共用）。
+export const sessionStorage = createCookieSessionStorage({ cookie: SESSION_COOKIE });
 
 export const { getSession, commitSession, destroySession } = sessionStorage;
 

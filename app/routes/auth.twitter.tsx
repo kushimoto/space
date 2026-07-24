@@ -1,9 +1,10 @@
 // app/routes/auth.twitter.tsx
 import { redirect } from "react-router";
-import { getSession, commitSession } from "~/utils/session.server";
+import { getSession, commitSession, generateCodeVerifier, generateCodeChallenge } from "~/utils/session.server";
 import crypto from "crypto";
+import type { Route } from "./+types/auth.twitter";
 
-export async function loader({ request }: { request: Request }) {
+export async function loader({ request }: Route.LoaderArgs) {
   const url = new URL(request.url);
   // 🟢 どこから飛ばされたか（戻り先URL）を取得
   const redirectTo = url.searchParams.get("redirectTo");
@@ -11,7 +12,7 @@ export async function loader({ request }: { request: Request }) {
   const session = await getSession(request.headers.get("Cookie"));
 
   const state = crypto.randomBytes(16).toString("hex");
-  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeVerifier = generateCodeVerifier();
 
   session.set("oauth_state", state);
   session.set("oauth_code_verifier", codeVerifier);
@@ -27,7 +28,7 @@ export async function loader({ request }: { request: Request }) {
   twitterUrl.searchParams.append("redirect_uri", process.env.TWITTER_CALLBACK_URL!);
   twitterUrl.searchParams.append("scope", "users.read tweet.read follows.read");
   twitterUrl.searchParams.append("state", state);
-  twitterUrl.searchParams.append("code_challenge", crypto.createHash("sha256").update(codeVerifier).digest("base64url"));
+  twitterUrl.searchParams.append("code_challenge", generateCodeChallenge(codeVerifier));
   twitterUrl.searchParams.append("code_challenge_method", "S256");
 
   return redirect(twitterUrl.toString(), {

@@ -1,0 +1,36 @@
+# LiveKit 開発用設定（devcontainer / WSL2 向け）
+#
+# 方針: WSL2 + Docker では ホスト↔コンテナ の UDP 転送(docker-proxy)が壊れ、
+#   ブラウザ↔LiveKit の UDP 経路が確立できず "ICE failed" になる。
+#   → coturn は使わず、LiveKit 自身の ICE-TCP(7881) でブラウザから直接 TCP 接続させる。
+#     TCP のポート公開は WSL2 でも正常に動く（シグナリング 7880 が動いているのが根拠）。
+#
+# 肝: LiveKit が広告する ICE 候補の IP を、ブラウザから到達できる 127.0.0.1 にすること。
+#   （docker 内部IP 172.28.0.x を広告するとブラウザから届かず ICE failed になる）
+
+port: 7880
+
+rtc:
+  # メディア(WebRTC)用 UDP を単一ポートに集約する。このポートだけをホスト公開すればよい。
+  # ブラウザは 127.0.0.1:7882/udp に直接メディアを送る（Firefox は UDP を確実に扱える）。
+  udp_port: 7882
+  # ICE-TCP フォールバック（Firefoxでは不安定なので主役はUDP）。
+  tcp_port: 7881
+  # STUN による外部IP自動検出はしない。node_ip を明示する。
+  use_external_ip: false
+  # ブラウザ(ホストPC)から見た LiveKit のアドレス。公開ポート経由なので localhost。
+  node_ip: 127.0.0.1
+
+# .env の LIVEKIT_API_KEY=spacekey / LIVEKIT_API_SECRET と一致させる
+keys:
+  spacekey: 153c3678fdbb57e606eb615f47c4f5146f3fa64b42b441fd10855f55809d6c57
+
+# 入退室などのイベントをアプリへ通知する webhook（サーバ→サーバ）。
+#   dev: app と livekit は同一 docker ネットワーク(spacenet)上なのでサービス名 `app` で到達できる。
+#   （dev サーバは 5173 で待受。Vite の allowedHosts に `app` を追加してある。）
+#   ※本番は LiveKit 側の設定でアプリの公開URL(/livekit/webhook)を登録すること。
+#   api_key は上の keys に存在するものを使い、署名に用いる。
+webhook:
+  api_key: spacekey
+  urls:
+    - http://app:5173/livekit/webhook

@@ -1,7 +1,6 @@
 // This is your Prisma schema file,
 // learn more about it in the docs: https://pris.ly/d/prisma-schema
 
-// Get a free hosted Postgres database in seconds: `npx create-db`
 // prisma/schema.prisma
 
 datasource db {
@@ -49,9 +48,112 @@ model XFollowing {
 // Spaceモデルなどは既存のままでOKです
 model Space {
   id        String   @id @default(uuid())
+  isApprovalRequired Boolean       @default(false)
+  isAcceptingRequests Boolean @default(true)
+  isListed  Boolean @default(true)
+  accessRequests    SpaceAccess[]
+  participants      SpaceParticipant[]
+  presenceEvents    SpacePresenceEvent[]
   name      String
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // 終了時刻。null = 開催中、値あり = 終了済み（URLではステータス画面を表示）。
+  endedAt   DateTime?
+  // 終了時点の合計参加人数（延べではなく、参加したユニークな人数）のスナップショット。
+  totalParticipants Int @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+// スペースに参加した（入室した）ユニークなユーザーの記録。合計参加人数の算出に使う。
+model SpaceParticipant {
+  id              String   @id @default(cuid())
+  spaceId         String
+  // ⚠️ 注意: この userId は User.id ではなく X のユーザーID(xId)を格納する（FK 制約なし）。
+  //   Space.userId(=User.id) とは参照先が異なる。命名統一・FK 付与は将来のマイグレーション課題。
+  userId          String
+  name            String?
+  profileImageUrl String?
+  joinedAt        DateTime @default(now())
+  space           Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+
+  @@unique([spaceId, userId])
+  @@index([spaceId])
+}
+
+// 入退室イベントの記録（LiveKit webhook が権威ある発生源）。
+//  - スペース画面の「入退室記録」表示と、OpenSearch への監査ログの両方をこの1テーブルから駆動する。
+//  - 意図せぬリロード/瞬断はサーバ側で猶予つきデバウンスして無視するため、
+//    ここに残るのは「確定した」入退室のみ（= 表示・ログが一致する）。
+model SpacePresenceEvent {
+  id              String   @id @default(cuid())
+  spaceId         String
+  userId          String   // LiveKit identity（= X のユーザーID）
+  name            String?
+  profileImageUrl String?
+  kind            String   // "join" | "leave"
+  at              DateTime @default(now())
+  space           Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+
+  @@index([spaceId, at])
+}
+
+model SpaceAccess {
+  id        String   @id @default(uuid())
+  spaceId   String
+  // ⚠️ 注意: この userId は User.id ではなく X のユーザーID(xId)を格納する（FK 制約なし）。
+  userId    String
+  status    String   // 'PENDING' | 'APPROVED' | 'DENIED'（enum 未使用。値は String）
+  userName         String?
+  profileImageUrl  String?
+  // 📣 催促：申請者が最後に「催促」した日時。ホストは remindedAt の更新を検知して
+  //    モーダル＋大音量通知を出す。null = 未催促。
+  remindedAt DateTime?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt @default(now())
+  space     Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  @@unique([spaceId, userId])
+}
+
+// 🔔 Web Push の購読情報（PWAプッシュ通知の宛先）
+model PushSubscription {
+  id        String   @id @default(cuid())
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  userId    String?  // 購読したユーザー（任意）
+  xId       String?  // 購読者のX ID（フォロー中ホストの通知を届ける宛先の紐付け）
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@index([xId])
+}
+
+// 🎟️ ホスト登録用の使い捨てトークン。管理画面(/admin)で発行し、一度使うと失効する（有効期限付き）。
+model RegistrationToken {
+  id        String    @id @default(cuid())
+  token     String    @unique // 発行コード（crypto ランダム）
+  expiresAt DateTime? // 期限（発行時に選択。null は無期限だが UI では常に期限を設定する）
+  usedAt    DateTime? // 使用済み日時（非nullで失効＝単回使用）
+  usedByXId String? // 使用したXユーザーのX ID
+  createdAt DateTime  @default(now())
+
+  @@index([token])
+}
+
+// 🔔 通知フォロー：follower(視聴者) が host(主催者) の公開スペースの通知を受け取る関係。
+// ※ 入室制御用の XFollowing とは別物（用途が異なる）。
+model NotifyFollow {
+  id                  String   @id @default(cuid())
+  followerXId         String   // フォローする人（通知を受け取る側）のX ID
+  hostXId             String   // フォローされるホストのX ID
+  hostName            String?  // 表示用スナップショット
+  hostUsername        String?
+  hostProfileImageUrl String?
+  createdAt           DateTime @default(now())
+
+  @@unique([followerXId, hostXId])
+  @@index([hostXId])
+  @@index([followerXId])
 }

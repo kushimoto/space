@@ -1,12 +1,13 @@
 // app/routes/signup.complete.tsx
 import { data, redirect, useLoaderData } from "react-router";
+import { LockClosedIcon } from "@heroicons/react/24/outline";
 import type { Route } from "./+types/signup.complete";
 import { getSession, commitSession } from "~/utils/session.server";
-import { db } from "~/utils/db.server"; // 🟢 前ステップで作成した Prisma7 仕様の db
+import { consumeTokenAndLogin } from "~/utils/registration.server";
 
 export async function loader({ request }: Route.LoaderArgs) {
   const session = await getSession(request.headers.get("Cookie"));
-  const tempXUser = session.get("temp_x_user");
+  const tempXUser = session.get("xUser");
 
   // Xの認証を通らずにこのURLに直接アクセスした場合は追い返す
   if (!tempXUser) return redirect("/signup");
@@ -16,39 +17,24 @@ export async function loader({ request }: Route.LoaderArgs) {
 
 export async function action({ request }: Route.ActionArgs) {
   const session = await getSession(request.headers.get("Cookie"));
-  const tempXUser = session.get("temp_x_user");
+  const tempXUser = session.get("xUser");
   if (!tempXUser) return redirect("/signup");
 
   const formData = await request.formData();
-  const adminPassword = formData.get("adminPassword");
+  const code = formData.get("code");
 
-  // 1️⃣ 【仕様】管理者パスワードの厳格なチェック
-  if (adminPassword !== process.env.ADMIN_PASSWORD) {
-    return data({ error: "管理者パスワードが正しくありません。登録権限がありません。" }, { status: 403 });
+  // 使い捨て登録トークンを消費してホストアカウントを作成し、ログイン状態を記録（共通処理）。
+  const outcome = await consumeTokenAndLogin({ request, session, code, xUser: tempXUser });
+  if (!outcome.ok) {
+    return data({ error: "登録コードが無効か、期限切れです。管理者に発行を依頼してください。" }, { status: 400 });
   }
 
-  try {
-    // 2️⃣ 【仕様】Xアカウント情報を元に、当サーバーに本物のプリズマレコードを作成
-    const newUser = await db.user.create({
-      data: {
-        xId: tempXUser.xId,
-        username: tempXUser.username,
-        name: tempXUser.name,
-        profileImageUrl: tempXUser.profileImageUrl,
-        followingXIds: [], // 初回は空の配列
-      },
-    });
+  // この経路固有: 一時データ（xUser）を破棄する。
+  session.unset("xUser");
 
-    // 一時データを破棄し、正式なログイン状態（ユーザーID）をセッションに記録
-    session.unset("temp_x_user");
-    session.set("userId", newUser.id); 
-
-    return redirect("/spaces", {
-      headers: { "Set-Cookie": await commitSession(session) },
-    });
-  } catch (err) {
-    return data({ error: "このXアカウントは既に当サーバーに登録されています。" }, { status: 400 });
-  }
+  return redirect("/spaces", {
+    headers: { "Set-Cookie": await commitSession(session) },
+  });
 }
 
 export default function SignupComplete({ actionData }: Route.ComponentProps) {
@@ -74,15 +60,17 @@ export default function SignupComplete({ actionData }: Route.ComponentProps) {
 
         <form method="post" className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-slate-300 mb-1">
-              🔐 登録用 管理者パスワード
+            <label className="flex text-sm font-medium text-slate-300 mb-1 items-center gap-1.5">
+              <LockClosedIcon className="w-5 h-5 shrink-0" aria-hidden="true" />ホスト登録コード（管理者が発行）
             </label>
             <input
-              type="password"
-              name="adminPassword"
+              type="text"
+              name="code"
               required
-              placeholder="招待コードまたはパスワード"
-              className="w-full px-4 py-2 rounded bg-slate-700 border border-slate-600 focus:outline-none focus:border-indigo-500"
+              autoComplete="off"
+              autoCapitalize="characters"
+              placeholder="XXXX-XXXX-XXXX-XXXX"
+              className="w-full px-4 py-2 rounded bg-slate-700 border border-slate-600 font-mono tracking-wider focus:outline-none focus:border-indigo-500"
             />
           </div>
 

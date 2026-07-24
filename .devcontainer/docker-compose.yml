@@ -7,24 +7,68 @@ services:
     command: sleep infinity
     ports:
       - "5173:5173"
+    networks:
+      - spacenet
 
   # 2. ローカルで動く LiveKit メディアサーバー
+  #    ブラウザは 7880(シグナリング) と 7881(ICE-TCP メディア) に localhost 経由で接続する。
+  #    WSL2 で壊れる UDP は使わず、TCP だけでメディアを通す（livekit.yaml 参照）。
   livekit:
     image: livekit/livekit-server:latest
-    # --dev: 開発モード (APIキーが devkey、シークレットが secret に固定されます)
-    # --node-ip 127.0.0.1: ホストPCのブラウザと正しくWebRTC(UDP)通信するための設定
-    environment:
-      LIVEKIT_KEYS: "spacekey: 153c3678fdbb57e606eb615f47c4f5146f3fa64b42b441fd10855f55809d6c57"
+    command: --config /etc/livekit.yaml --bind 0.0.0.0
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
     ports:
-      - "7880:7880"                 # HTTP / WebSocket 通信用
-      - "7881:7881"                 # TCP フォールバック用
-      - "50000-50050:50000-50050/udp" # 音声データ（WebRTC）通信用
+      - "7880:7880"        # HTTP / WebSocket（シグナリング）
+      - "7882:7882/udp"    # メディア（UDP・主役）
+      - "7881:7881"        # ICE-TCP（フォールバック）
+    networks:
+      - spacenet
 
   database:
     image: docker.io/library/postgres:17.6
     environment:
       POSTGRES_USER: space
       POSTGRES_PASSWORD: space
+      # ⚠️ タイポ（正しくは POSTGRES_DB）だが、意図的に修正しない。
+      #   POSTGRES_DB は initdb（データ空の初回起動）時のみ有効。既存の data/db が
+      #   ある環境で今さら直すと DB 名が既定の "space"(=POSTGRES_USER と同名で自動作成) と
+      #   食い違い接続不整合を招くため、現状維持とする（本番 pod 定義にも同タイポあり）。
       POSTRES_DB: space
     volumes:
       - ../data/db:/var/lib/postgresql/data
+    networks:
+      - spacenet
+
+  # 3. ログ保存用の OpenSearch（単一ノード）
+  #    開発コンテナ用途なので security プラグインは無効化し、http でそのまま接続する。
+  #    ※本番では DISABLE_SECURITY_PLUGIN を外し TLS / 認証を必ず有効化すること。
+  opensearch:
+    image: opensearchproject/opensearch:2.18.0
+    environment:
+      - discovery.type=single-node            # 単一ノードモード（bootstrap チェックを回避）
+      - DISABLE_SECURITY_PLUGIN=true          # dev のみ：認証・TLS を無効化
+      - bootstrap.memory_lock=true
+      - "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m"  # dev 向けにヒープを抑える
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ../data/opensearch:/usr/share/opensearch/data
+    ports:
+      - "9200:9200"        # REST API
+    networks:
+      - spacenet
+
+networks:
+  # 既存の稼働中ネットワークと定義を一致させる（食い違うと compose が作り直そうとして
+  # app/database が接続中のため削除に失敗する）。静的IPは使わないが subnet 定義は残す。
+  spacenet:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

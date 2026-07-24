@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="80%">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0b1220"/>
+    </radialGradient>
+    <radialGradient id="planet" cx="36%" cy="30%" r="78%">
+      <stop offset="0%" stop-color="#fdeac2"/>
+      <stop offset="45%" stop-color="#e7b866"/>
+      <stop offset="100%" stop-color="#b47f2e"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f3e0ad"/>
+      <stop offset="50%" stop-color="#d8b46a"/>
+      <stop offset="100%" stop-color="#8f6a30"/>
+    </linearGradient>
+  </defs>
+
+  <!-- full-bleed 背景（マスカブルのセーフゾーン対応で角丸なし） -->
+  <rect x="0" y="0" width="64" height="64" fill="url(#bg)"/>
+
+  <!-- 土星をセーフゾーン内(中央72%)に収める -->
+  <g transform="translate(32 32) scale(0.72) translate(-32 -32)">
+    <g transform="rotate(-20 32 32)">
+      <ellipse cx="32" cy="32" rx="26" ry="8.5" fill="none" stroke="url(#ring)" stroke-width="4"/>
+    </g>
+    <circle cx="32" cy="32" r="14" fill="url(#planet)"/>
+    <path d="M32 18 a14 14 0 0 1 0 28 a14 14 0 0 0 0 -28" fill="#000000" opacity="0.12"/>
+    <g transform="rotate(-20 32 32)">
+      <path d="M6 32 A26 8.5 0 0 0 58 32" fill="none" stroke="url(#ring)" stroke-width="4"/>
+    </g>
+  </g>
+</svg>
