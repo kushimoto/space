@@ -94,6 +94,6 @@ export function handleError(error: unknown, { request }: { request: Request }) {
   // 404/403 等のルーティング系レスポンス（No route matches 等）はアクセスログ側で
   // ステータス付きで記録済みなので、system エラーとしては重複記録しない。5xx のみ残す。
   if (isRouteErrorResponse(error) && error.status < 500) return;
+  // OpenSearch(system) を正とし、console への二重出力はしない（docs/logging-policy.md）。
   logSystem({ level: "error", event: "unhandled.error", error, request });
-  console.error(error);
 }

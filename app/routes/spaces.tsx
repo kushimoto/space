@@ -20,7 +20,7 @@ import { useAlert, useConfirm } from "~/components/alert";
 import { getSession, commitSession } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { saveSubscription, deleteSubscriptionForActor, sendPushToHostFollowers } from "~/utils/push.server";
-import { logOperation } from "~/utils/log.server";
+import { logOperation, logSystem } from "~/utils/log.server";
 import type { Route } from "./+types/spaces";
 
 // 📥 画面表示用のデータ取得
@@ -87,6 +87,13 @@ export async function action({ request }: Route.ActionArgs) {
       const response = await fetch(`https://api.twitter.com/2/users/${xUser.xId}/following?max_results=1000`, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
+      // ⚠️ .ok を必ず確認する。429/401 等でも 200 でないだけで data は undefined になり、
+      //   下の deleteMany→createMany が「0件で同期成功」＝フォロー一覧を全消去してしまうため、
+      //   API 失敗時は破壊的処理を行わずエラーを返す（本当に0フォローのときは 200 で data 無し）。
+      if (!response.ok) {
+        logSystem({ level: "warn", event: "space.follow-sync.failed", request, detail: { status: response.status } });
+        return data({ error: "フォロー一覧の取得に失敗しました。時間をおいて再度お試しください。" }, { status: 502 });
+      }
       const resData = await response.json();
       const followingXIds: string[] = resData.data?.map((u: any) => u.id) || [];
 
@@ -101,6 +108,7 @@ export async function action({ request }: Route.ActionArgs) {
       await logOperation({ request, action: "space.follow-sync", outcome: "success", detail: { count: followingXIds.length } });
       return data({ success: true, count: followingXIds.length }, { headers: { "Set-Cookie": await commitSession(session) } });
     } catch (error) {
+      logSystem({ level: "error", event: "space.follow-sync.error", error, request });
       return data({ error: "同期失敗" }, { status: 500 });
     }
   }

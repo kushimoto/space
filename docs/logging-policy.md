@@ -30,7 +30,7 @@
 |------|------|------|
 | `registration.server.ts` ユーザー作成失敗 | `console.error` のみ（OpenSearch に残らない） | `logSystem`（`user.create.failed`）へ変更 ✅ |
 | `push.server.ts` 送信失敗 | `console.error` ＋ `logSystem` の二重 | `console.error` を除去し `logSystem` に一本化 ✅ |
-| `entry.server.tsx` `handleError` | `logSystem` ＋ `console.error` の二重（97-98） | **未対応（要フォロー）**。未捕捉エラー経路のため慎重に扱う。原則1に従い将来 console 併記を除去する |
+| `entry.server.tsx` `handleError` | `logSystem` ＋ `console.error` の二重（97-98） | `console.error` を除去し `logSystem` に一本化 ✅ |
 | `entry.server.tsx` `onError`（ストリーミング中） | `console.error` のみ | **未対応**。クライアント切断など良性のノイズを含むため、logSystem 化はレベル設計を検討してから |
 | `spaces.$id.tsx` / `spaces.tsx` の `console.error`（外部連携失敗の握りつぶし） | `console.error` | 段階的に `logSystem` へ寄せる（Phase 4 フォロー） |
 
