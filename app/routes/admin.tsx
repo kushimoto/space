@@ -50,17 +50,22 @@ export async function loader({ request }: Route.LoaderArgs) {
     db.registrationToken.findMany({ orderBy: { createdAt: "desc" } }),
   ]);
 
-  const activeView = await Promise.all(
-    activeSpaces.map(async (s) => ({
-      id: s.id,
-      name: s.name,
-      hostName: s.user.name,
-      hostUsername: s.user.username,
-      isListed: s.isListed,
-      participantCount: await db.spaceParticipant.count({ where: { spaceId: s.id } }),
-      createdAtLabel: fmt(s.createdAt),
-    }))
-  );
+  // 参加者数は N+1 を避け、対象スペースをまとめて groupBy で集計する。
+  const activeCounts = await db.spaceParticipant.groupBy({
+    by: ["spaceId"],
+    where: { spaceId: { in: activeSpaces.map((s) => s.id) } },
+    _count: true,
+  });
+  const countBySpace = new Map(activeCounts.map((c) => [c.spaceId, c._count]));
+  const activeView = activeSpaces.map((s) => ({
+    id: s.id,
+    name: s.name,
+    hostName: s.user.name,
+    hostUsername: s.user.username,
+    isListed: s.isListed,
+    participantCount: countBySpace.get(s.id) ?? 0,
+    createdAtLabel: fmt(s.createdAt),
+  }));
 
   const endedView = endedSpaces.map((s) => ({
     id: s.id,

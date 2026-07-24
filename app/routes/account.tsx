@@ -1,6 +1,7 @@
 import * as React from "react";
 import { data, redirect, useLoaderData, Link, Form, useNavigation, useSubmit } from "react-router";
 import { useConfirm } from "~/components/alert";
+import { NotifyFollowCard } from "~/components/host-card";
 import {
   Cog6ToothIcon,
   ArrowLeftIcon,
@@ -289,36 +290,7 @@ export default function Account({ actionData }: Route.ComponentProps) {
             ) : (
               <ul className="space-y-3">
                 {notifyFollows.map((f) => (
-                  <li
-                    key={f.id}
-                    className="flex items-center justify-between bg-slate-800 border border-slate-700 rounded-xl p-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <img
-                        src={f.hostProfileImageUrl || "/default-avatar.svg"}
-                        className="w-10 h-10 rounded-full shrink-0"
-                        alt=""
-                      />
-                      <div className="min-w-0">
-                        <p className="font-semibold truncate">
-                          {f.hostName || f.hostUsername || f.hostXId}
-                        </p>
-                        {f.hostUsername && (
-                          <p className="text-xs text-slate-400 truncate">@{f.hostUsername}</p>
-                        )}
-                      </div>
-                    </div>
-                    <Form method="post" className="shrink-0">
-                      <input type="hidden" name="intent" value="unfollow-notify" />
-                      <input type="hidden" name="hostXId" value={f.hostXId} />
-                      <button
-                        type="submit"
-                        className="text-xs font-bold px-3 py-1.5 rounded-full border border-rose-800 bg-rose-900/40 hover:bg-rose-900/70 text-rose-300 transition-colors active:scale-[0.98]"
-                      >
-                        フォロー解除
-                      </button>
-                    </Form>
-                  </li>
+                  <NotifyFollowCard key={f.id} follow={f} unfollowIntent="unfollow-notify" />
                 ))}
               </ul>
             )}
