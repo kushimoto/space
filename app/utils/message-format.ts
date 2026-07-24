@@ -14,6 +14,12 @@ export function formatDuration(totalSec: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
 }
 
+// メッセージID。Date.now() だけだと同一ミリ秒で衝突し、id名寄せマージで別発言が1つに
+// 潰れて消える。乱数を付与して一意にする。（純粋ではないが message 生成の一部としてここに置く）
+export function makeMsgId(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
 // メッセージの整列比較。timestamp はミリ秒精度のため同時刻で同順位になりうる。
 // その場合に入力配列（＝履歴応答者のスナップショット順）へ依存すると端末ごとに並びが前後するので、
 // 全端末で同一な id を第2キーにして決定的な全順序を与え、順番が入れ替わらないようにする。
