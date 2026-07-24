@@ -2,11 +2,11 @@
 import { data, redirect, useLoaderData } from "react-router";
 import { LockClosedIcon } from "@heroicons/react/24/outline";
 import type { Route } from "./+types/signup.complete";
-import { getSession, commitSession } from "~/utils/session.server";
+import { getSessionFromRequest, commitSession } from "~/utils/session.server";
 import { consumeTokenAndLogin } from "~/utils/registration.server";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const tempXUser = session.get("xUser");
 
   // Xの認証を通らずにこのURLに直接アクセスした場合は追い返す
@@ -16,7 +16,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 }
 
 export async function action({ request }: Route.ActionArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const tempXUser = session.get("xUser");
   if (!tempXUser) return redirect("/signup");
 

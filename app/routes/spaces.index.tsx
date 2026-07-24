@@ -3,11 +3,11 @@ import { useLoaderData } from "react-router";
 import { SpeakerWaveIcon, RocketLaunchIcon, ArrowRightEndOnRectangleIcon } from "@heroicons/react/24/outline";
 import type { Route } from "./+types/spaces.index";
 import { db } from "~/utils/db.server";
-import { getSession } from "~/utils/session.server";
+import { getSessionFromRequest } from "~/utils/session.server";
 
 export async function loader({ request }: Route.LoaderArgs) {
   // 🔒 セッションからログイン中のユーザーIDを取得
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const userId = session.get("userId");
 
   // 🟢 【仕様】当サーバーにアカウントがあるかチェック

@@ -8,6 +8,12 @@ export const sessionStorage = createCookieSessionStorage({ cookie: SESSION_COOKI
 
 export const { getSession, commitSession, destroySession } = sessionStorage;
 
+// リクエストの Cookie ヘッダからセッションを復元する定型（全ルートで重複していた
+// `getSession(request.headers.get("Cookie"))` を1箇所に集約）。返すのは従来と同じ Session。
+export function getSessionFromRequest(request: Request) {
+  return getSession(request.headers.get("Cookie"));
+}
+
 // 🔒 X OAuth2.0 (PKCE) 用の暗号化ユーティリティ
 export function generateCodeVerifier() {
   return crypto.randomBytes(32).toString("base64url");

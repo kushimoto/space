@@ -1,6 +1,6 @@
 // app/routes/auth.twitter.tsx
 import { redirect } from "react-router";
-import { getSession, commitSession, generateCodeVerifier, generateCodeChallenge } from "~/utils/session.server";
+import { getSessionFromRequest, commitSession, generateCodeVerifier, generateCodeChallenge } from "~/utils/session.server";
 import crypto from "crypto";
 import type { Route } from "./+types/auth.twitter";
 
@@ -9,7 +9,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   // 🟢 どこから飛ばされたか（戻り先URL）を取得
   const redirectTo = url.searchParams.get("redirectTo");
 
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
 
   const state = crypto.randomBytes(16).toString("hex");
   const codeVerifier = generateCodeVerifier();

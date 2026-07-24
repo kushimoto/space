@@ -1,14 +1,14 @@
 // app/routes/auth.verify-admin.tsx
 import { redirect, data, Form, useActionData, useLoaderData } from "react-router";
 import { KeyIcon, ExclamationTriangleIcon, SpeakerWaveIcon } from "@heroicons/react/24/outline";
-import { getSession, commitSession } from "~/utils/session.server";
+import { getSessionFromRequest, commitSession } from "~/utils/session.server";
 import { SPACE_PATH_RE } from "~/utils/routing";
 import { consumeTokenAndLogin } from "~/utils/registration.server";
 import { logOperation } from "~/utils/log.server";
 import type { Route } from "./+types/auth.verify-admin";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const xUser = session.get("xUser");
 
   if (!xUser) return redirect("/signup");
@@ -21,7 +21,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 }
 
 export async function action({ request }: Route.ActionArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const xUser = session.get("xUser");
 
   if (!xUser) return redirect("/signup");

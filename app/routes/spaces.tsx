@@ -17,7 +17,7 @@ import {
   ArrowRightIcon,
 } from "@heroicons/react/24/outline";
 import { useAlert, useConfirm } from "~/components/alert";
-import { getSession, commitSession } from "~/utils/session.server";
+import { getSessionFromRequest, commitSession } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { saveSubscription, deleteSubscriptionForActor, sendPushToHostFollowers } from "~/utils/push.server";
 import { logOperation, logSystem } from "~/utils/log.server";
@@ -25,7 +25,7 @@ import type { Route } from "./+types/spaces";
 
 // 📥 画面表示用のデータ取得
 export async function loader({ request }: Route.LoaderArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const userId = session.get("userId");
 
   // ゲストの場合も user は null になるだけで、エラーにはしない
@@ -47,7 +47,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 
 // 📤 action は変更なし（そのまま利用可能）
 export async function action({ request }: Route.ActionArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const userId = session.get("userId");
   const xUser = session.get("xUser");
 

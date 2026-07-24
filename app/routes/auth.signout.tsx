@@ -1,12 +1,12 @@
 // app/routes/auth.signout.tsx
 import { redirect } from "react-router";
-import { getSession, destroySession } from "~/utils/session.server";
+import { getSessionFromRequest, destroySession } from "~/utils/session.server";
 import { logOperation } from "~/utils/log.server";
 import type { Route } from "./+types/auth.signout";
 
 // 🔒 安全のために POST リクエスト（Form）でログアウトを処理します
 export async function action({ request }: Route.ActionArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
 
   // ログアウト操作を記録（セッション破棄前にアクターを解決する）
   await logOperation({

@@ -19,7 +19,7 @@ import {
   DocumentMagnifyingGlassIcon,
 } from "@heroicons/react/24/outline";
 import { getRoomService } from "~/utils/livekit.server";
-import { getSession, commitSession } from "~/utils/session.server";
+import { getSessionFromRequest, commitSession } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { createRegistrationToken } from "~/utils/registration.server";
 import { logOperation } from "~/utils/log.server";
@@ -39,7 +39,7 @@ function timingSafeStrEqual(a: unknown, b: unknown): boolean {
 const fmt = (value: Date | string | null | undefined) => formatJst(value);
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   if (session.get("isAdmin") !== true) {
     return { isAdmin: false as const };
   }
@@ -94,7 +94,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 }
 
 export async function action({ request }: Route.ActionArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const formData = await request.formData();
   const intent = formData.get("intent") as string;
 

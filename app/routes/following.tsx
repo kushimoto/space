@@ -1,14 +1,14 @@
 import { redirect, useLoaderData, Link } from "react-router";
 import { StarIcon } from "@heroicons/react/24/solid";
 import { ArrowLeftIcon } from "@heroicons/react/24/outline";
-import { getSession } from "~/utils/session.server";
+import { getSessionFromRequest } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { logOperation } from "~/utils/log.server";
 import { NotifyFollowCard } from "~/components/host-card";
 import type { Route } from "./+types/following";
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const xUser = session.get("xUser");
   if (!xUser) return redirect("/auth/twitter?redirectTo=/following");
 
@@ -20,7 +20,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 }
 
 export async function action({ request }: Route.ActionArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const xUser = session.get("xUser");
   if (!xUser) return redirect("/auth/twitter?redirectTo=/following");
 

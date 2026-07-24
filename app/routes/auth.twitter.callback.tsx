@@ -1,6 +1,6 @@
 // app/routes/auth.twitter.callback.tsx
 import { redirect, data } from "react-router";
-import { getSession, commitSession } from "~/utils/session.server";
+import { getSessionFromRequest, commitSession } from "~/utils/session.server";
 import { SPACE_PATH_RE } from "~/utils/routing";
 import { db } from "~/utils/db.server";
 import { logOperation, logSystem } from "~/utils/log.server";
@@ -11,7 +11,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
 
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const savedState = session.get("oauth_state");
   const codeVerifier = session.get("oauth_code_verifier");
 

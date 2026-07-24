@@ -19,7 +19,7 @@ import {
   MapPinIcon,
   ClockIcon,
 } from "@heroicons/react/24/outline";
-import { getSession } from "~/utils/session.server";
+import { getSessionFromRequest } from "~/utils/session.server";
 import { searchLogs, logHealth, type LogType } from "~/utils/log.server";
 import { formatJst } from "~/utils/datetime";
 import type { Route } from "./+types/admin.logs";
@@ -37,7 +37,7 @@ function jstLocalToIso(value: string | null): string | undefined {
 const fmtJst = (value: string | null | undefined) => formatJst(value, { seconds: true });
 
 export async function loader({ request }: Route.LoaderArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   if (session.get("isAdmin") !== true) {
     throw redirect("/admin");
   }

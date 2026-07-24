@@ -15,7 +15,7 @@ import {
   ExclamationTriangleIcon,
 } from "@heroicons/react/24/outline";
 import { StarIcon as StarIconSolid } from "@heroicons/react/24/solid";
-import { getSession, destroySession } from "~/utils/session.server";
+import { getSessionFromRequest, destroySession } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { logOperation } from "~/utils/log.server";
 import { formatJst } from "~/utils/datetime";
@@ -23,7 +23,7 @@ import type { Route } from "./+types/account";
 
 // 📥 アカウント管理画面のデータ取得（ログイン中のホスト本人専用）
 export async function loader({ request }: Route.LoaderArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const userId = session.get("userId");
   if (!userId) return redirect("/auth/twitter?redirectTo=/account");
 
@@ -56,7 +56,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 }
 
 export async function action({ request }: Route.ActionArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const userId = session.get("userId");
   if (!userId) return redirect("/auth/twitter?redirectTo=/account");
 

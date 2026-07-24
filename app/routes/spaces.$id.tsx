@@ -1,6 +1,6 @@
 import * as React from "react";
 import { isRouteErrorResponse, useRouteError, data, redirect, useLoaderData, Link, Form, useRevalidator, useSubmit, useFetcher } from "react-router";
-import { getSession } from "~/utils/session.server";
+import { getSessionFromRequest } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { logOperation, getClientIp } from "~/utils/log.server";
 import { rememberClientIp } from "~/utils/presence.server";
@@ -44,7 +44,7 @@ import type { Route } from "./+types/spaces.$id";
 
 // --- Loader ---
 export async function loader({ request, params }: Route.LoaderArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const xUser = session.get("xUser");
   const { id: spaceId } = params;
 
@@ -203,7 +203,7 @@ export function meta({ loaderData }: Route.MetaArgs) {
 
 // --- Action ---
 export async function action({ request, params }: Route.ActionArgs) {
-  const session = await getSession(request.headers.get("Cookie"));
+  const session = await getSessionFromRequest(request);
   const xUser = session.get("xUser");
   const { id: spaceId } = params;
 
