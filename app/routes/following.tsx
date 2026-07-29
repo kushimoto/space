@@ -43,11 +43,11 @@ export default function Following() {
   const { follows } = useLoaderData<typeof loader>();
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-8">
+    <div className="min-h-screen bg-slate-900 text-white p-4 sm:p-8">
       <div className="max-w-2xl mx-auto space-y-6">
-        <div className="flex items-center justify-between border-b border-slate-700 pb-5">
-          <h1 className="text-2xl font-bold inline-flex items-center gap-1.5"><StarIcon className="w-5 h-5 shrink-0" aria-hidden="true" />通知フォロー中</h1>
-          <Link to="/spaces" className="text-slate-400 hover:text-indigo-400 text-sm inline-flex items-center gap-1.5"><ArrowLeftIcon className="w-5 h-5 shrink-0" aria-hidden="true" />一覧</Link>
+        <div className="flex items-center justify-between gap-3 border-b border-slate-700 pb-5">
+          <h1 className="text-xl sm:text-2xl font-bold inline-flex items-center gap-1.5"><StarIcon className="w-5 h-5 shrink-0" aria-hidden="true" />通知フォロー中</h1>
+          <Link to="/spaces" className="shrink-0 text-slate-400 hover:text-indigo-400 text-sm inline-flex items-center gap-1.5"><ArrowLeftIcon className="w-5 h-5 shrink-0" aria-hidden="true" />一覧</Link>
         </div>
 
         <p className="text-sm text-slate-400">

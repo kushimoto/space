@@ -128,7 +128,7 @@ export function TitleEditor({ currentName, fetcher, saved }: { currentName: stri
   const isBusy = fetcher.state !== "idle";
   const disabled = isBusy || isUnchanged || trimmed === "";
   return (
-    <fetcher.Form method="post" className="mt-1 flex flex-col gap-1.5 max-w-sm">
+    <fetcher.Form method="post" className="mt-1 flex flex-col gap-1.5 w-full sm:max-w-sm">
       <input type="hidden" name="intent" value="update-title" />
       <label className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
         <PencilSquareIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -137,17 +137,17 @@ export function TitleEditor({ currentName, fetcher, saved }: { currentName: stri
           <span className="inline-flex items-center gap-1 text-emerald-400 normal-case tracking-normal transition-opacity"><CheckCircleIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />保存しました</span>
         )}
       </label>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
         <input
           name="name"
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          className="min-w-0 text-xl sm:text-2xl font-extrabold bg-slate-900/60 border border-slate-600 rounded-lg px-3 py-1.5 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 w-full"
+          className="min-w-0 text-lg sm:text-2xl font-extrabold bg-slate-900/60 border border-slate-600 rounded-lg px-3 py-1.5 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 w-full"
         />
         <button
           type="submit"
           disabled={disabled}
-          className="shrink-0 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-600 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors active:scale-[0.98]"
+          className="w-full sm:w-auto shrink-0 bg-indigo-600 hover:bg-indigo-500 disabled:bg-slate-600 disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors active:scale-[0.98]"
         >
           {isBusy ? "保存中..." : "保存"}
         </button>
@@ -188,8 +188,8 @@ export function ToastItem({ toast, onDismiss }: { toast: { id: string; message: 
     return () => clearTimeout(timer);
   }, [toast.id, onDismiss]);
   return (
-    <div className={`flex items-center gap-2 w-max max-w-[90vw] bg-slate-800 border border-indigo-500/50 rounded-lg shadow-lg shadow-black/30 p-3 text-sm text-white transition-all duration-300 ${show ? "translate-x-0 opacity-100" : "translate-x-6 opacity-0"}`}>
-      <span className={`${toast.emoji ? "text-2xl animate-bounce" : "text-base"} leading-none shrink-0`}>{toast.emoji ?? "🙋"}</span>
+    <div className={`flex items-center gap-2 w-max max-w-[calc(100vw-2rem)] bg-slate-800 border border-indigo-500/50 rounded-lg shadow-lg shadow-black/30 p-3 text-sm text-white transition-all duration-300 ${show ? "translate-x-0 opacity-100" : "translate-x-6 opacity-0"}`}>
+      <span className={`font-emoji ${toast.emoji ? "text-2xl animate-bounce" : "text-base"} leading-none shrink-0`}>{toast.emoji ?? "🙋"}</span>
       <p className="flex-1 leading-snug">{toast.message}</p>
       <button type="button" onClick={() => onDismiss(toast.id)} className="text-slate-400 hover:text-white shrink-0" aria-label="閉じる"><XMarkIcon className="w-4 h-4" aria-hidden="true" /></button>
     </div>
@@ -198,7 +198,8 @@ export function ToastItem({ toast, onDismiss }: { toast: { id: string; message: 
 
 export function ToastContainer({ toasts, onDismiss }: { toasts: Array<{ id: string; message: string; emoji?: string }>; onDismiss: (id: string) => void }) {
   return (
-    <div className="fixed top-4 right-4 z-100 flex flex-col items-end gap-2 max-w-[90vw] pointer-events-none">
+    // fixed 配置は body の safe-area padding が効かないため、ここで env() を直接見る。
+    <div className="fixed top-[max(1rem,env(safe-area-inset-top))] right-[max(1rem,env(safe-area-inset-right))] z-100 flex flex-col items-end gap-2 max-w-[calc(100vw-2rem)] pointer-events-none">
       {toasts.map((t) => (
         <div key={t.id} className="pointer-events-auto">
           <ToastItem toast={t} onDismiss={onDismiss} />
@@ -221,7 +222,7 @@ export function NudgeModal({
 }) {
   return (
     <div className="fixed inset-0 z-110 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-      <div className="w-full max-w-md bg-slate-800 border-2 border-amber-500 rounded-2xl shadow-2xl shadow-amber-500/20 p-6 text-center animate-[pulse_1.5s_ease-in-out_infinite]">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-slate-800 border-2 border-amber-500 rounded-2xl shadow-2xl shadow-amber-500/20 p-6 text-center animate-[pulse_1.5s_ease-in-out_infinite]">
         <BellAlertIcon className="w-10 h-10 mx-auto mb-2 text-amber-400" aria-hidden="true" />
         <h2 className="text-lg font-extrabold text-amber-400">入室の催促が届いています</h2>
         <div className="flex items-center justify-center gap-3 mt-4">

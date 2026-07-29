@@ -4,8 +4,8 @@ import { LinkIcon } from "@heroicons/react/24/outline";
 
 export default function SignupIndex() {
   return (
-    <div className="flex h-screen items-center justify-center bg-slate-900 text-white">
-      <div className="w-full max-w-md p-8 bg-slate-800 rounded-xl shadow-xl text-center space-y-6">
+    <div className="flex min-h-[100dvh] items-center justify-center bg-slate-900 text-white p-4">
+      <div className="w-full max-w-md p-6 sm:p-8 bg-slate-800 rounded-xl shadow-xl text-center space-y-6">
         <h2 className="text-2xl font-bold">サーバーアカウント登録</h2>
         <p className="text-slate-400 text-sm">
           当サーバーでスペースを作成・入室するには、まずX（旧Twitter）アカウントとの連携が必要です。

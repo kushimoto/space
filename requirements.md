@@ -63,13 +63,27 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 2. **新規ユーザー かつ 個別スペースへ入室しようとしている**（`redirectTo` が `/^\/spaces\/.+/` にマッチ）: 登録画面をスキップし、ゲストとしてそのスペースへ直行（`userId` 未設定）。
 3. **新規ユーザー かつ 一覧/ログインから流入**: ホスト候補とみなし `/auth/verify-admin` へ誘導。
 
-### 3.3 ホストアカウント登録（登録トークン方式）
-> **【変更点】** かつての「管理者パスワードでホスト登録」方式は廃止され、`/admin` で発行する**使い捨て登録トークン**方式に移行済み。`SERVER_ADMIN_PASSWORD` は**管理ダッシュボード（`/admin`）へのログイン専用**であり、ホストアカウント作成には使わない。
+### 3.3 ホストアカウント登録（トークン方式 ＋ メール確認による自己登録）
+> ホスト登録には2経路がある（併存）。どちらも X 連携（`xUser` セッション）が前提。
+> - **(a) メール確認による自己登録**（管理者コード不要）: `/auth/verify-admin` でメールアドレスを入力 → 確認メールのリンクを開くと登録確定。
+> - **(b) 使い捨て登録トークン**: `/admin` で管理者が発行したコードを入力。
+>
+> `SERVER_ADMIN_PASSWORD` は**管理ダッシュボード（`/admin`）へのログイン専用**であり、ホストアカウント作成には使わない。
+
+#### 3.3.1 メール確認による自己登録（新規）
+- `app/utils/email-verification.server.ts`（`registration.server.ts` と同型の原子的単回消費）:
+  - `isValidEmail(raw)`: trim + lowercase + 形式チェック（正規化して返す／無効は null）。
+  - `createEmailVerification(xUser, email, agreed)`: 未同意なら `not_agreed`（§3.6）。保留中の X プロフィール（xId/username/name/profileImageUrl）＋email を `EmailVerification` に保存し 256bit トークンを返す（有効期限60分）。同一 xId の直近1時間の発行数でレート制限（上限3）。**別ブラウザで開いても成立するようスナップショットを DB に保持**。
+  - `consumeEmailVerification(token)`: `updateMany(usedAt:null, expiresAt>now)` で単回消費 → `User` を email 付きで作成。email の一意制約違反は `email_taken`（本人がリンクを開いたときのみ提示＝列挙攻撃を防ぐ）。既に同 xId がホストならトークン非消費でログイン。
+- 確認メール送信は `app/utils/mail.server.ts`（nodemailer）。接続情報は DB の `SmtpConfig`（§3.3.3）から遅延読込し、**未設定なら no-op**。
+- **確定ルート**: `auth.verify-admin.tsx`（`intent="email-register"`＝送信、成功で「送信しました」表示）／`auth.verify-email.tsx`（loader が `token` を消費し `userId` をセット → `/spaces`。失敗時のみエラーカード描画）。
+
+#### 3.3.2 トークン方式
 
 - 登録トークンの実体は `app/utils/registration.server.ts`：
   - `createRegistrationToken(ttlMs)`: `XXXX-XXXX-XXXX-XXXX` 形式（16桁HEX）のコードを生成し、`expiresAt = now + ttlMs`（`null` なら無期限）で1件作成。
   - `validateRegistrationToken(rawToken)`: 未使用（`usedAt: null`）かつ未失効（`expiresAt` が `null` または未来）の行を返す。
-  - `consumeRegistrationToken(rawToken, xUser)`:
+  - `consumeRegistrationToken(rawToken, xUser, agreedTermsVersion?)`:
     - 同 `xId` が既に登録済みなら **トークンを消費せず** 既存ユーザーを返す（`alreadyRegistered`）。
     - `updateMany`（`usedAt: null` + 未失効）で**原子的に単回使用**を担保し、`usedAt`/`usedByXId` を記録。
     - その後 `User` を作成。作成失敗時はトークンを未使用へロールバック。
@@ -77,18 +91,58 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
   - `auth.verify-admin.tsx`: `intent="admin"` でフォームの `code` を `consumeRegistrationToken` に渡し、成功時に `userId` をセッションへ設定。`intent="guest"` でゲストとして目的URLへ進む選択肢も提供。
   - `signup.complete.tsx`: `xUser` セッションを前提に `code` を `consumeRegistrationToken` に渡し、成功で `xUser` を破棄し `userId` を設定 → `/spaces`。
 
+#### 3.3.3 SMTP 設定（管理画面・DB保存）
+- `/admin/smtp`（`admin.smtp.tsx`、管理者ガード）で SMTP 接続情報（host/port/secure/username/password/from）を編集。単一行 `SmtpConfig`（id="singleton"）に upsert。
+- **パスワードは `app/utils/crypto.server.ts` の AES-256-GCM（`SESSION_SECRET` 由来鍵）で暗号化して保存**。クライアントへは返さない（設定済みは `hasPassword` フラグとマスク表示）。空欄保存時は既存値を維持。
+- Gmail はアプリパスワードで `smtp.gmail.com:587/STARTTLS`（`secure:false`）に接続（プリセットボタンあり）。テスト送信ボタンで疎通確認。
+- ⚠️ `SESSION_SECRET` を変更すると保存済みパスワードは復号不能になり再入力が必要。
+- 監査イベント: `auth.email.request` / `auth.register`(`detail.via:"email"`) / `admin.smtp.save` / `admin.smtp.test`、`logSystem` の `mail.send.failed`。
+
 ### 3.4 管理ダッシュボード（`/admin`）
 - `SERVER_ADMIN_PASSWORD` と照合してログイン（`isAdmin`/`adminId` をセッションに保持）。
 - `generate-token`: TTL（`1h`/`24h`/`7d`/`30d`、既定 24h）を選んで登録トークンを発行。
 - `delete-token`: トークン削除。
 - 発行済みトークンを `active`/`used`/`expired` に分類表示。
 - `admin-logout`: 管理者セッションのみ破棄。
+- **登録ユーザー一覧**（読み取り専用）: 全ホストアカウントを登録日の新しい順に表示する。各行はアイコン・表示名・`@username`・X ID・メールアドレス（トークン登録なら「メール登録なし」）・登録日時・スペース数（開催中の件数を併記）・𝕏フォロー最終同期・**規約同意の版と日時**（§3.6。記録がなければ「規約同意の記録なし」と警告色で表示）。
+  - スペース数は N+1 を避け、`db.space.groupBy({ by: ["userId"] })` を全体用・開催中用の2本にまとめて集計する（稼働中の部屋の参加者数と同じ方針）。
+  - 各行の「ログ」リンクは `/admin/logs?account=<username>` へ遷移し、監査ログのアカウント絞り込み（§6.8）に直結する。
+  - 各行から**凍結／凍結解除／削除**を実行できる（§3.7）。凍結は理由（任意）を `usePrompt` のモーダルで入力してから送信する。
 
 ### 3.5 セッション/ログアウト（`session.server.ts` / `auth.signout.tsx`）
 - Cookie 名: `__x_space_session`、`httpOnly`、`sameSite=lax`、`path=/`、本番時 `secure=true`。
 - 署名鍵は `SESSION_SECRET`（未設定時はハードコードのデフォルト値へフォールバック）。
 - 主なセッションキー: `oauth_state`, `oauth_code_verifier`, `auth_redirect_to`, `xUser`, `accessToken`, `userId`, `isAdmin`, `adminId`。
 - ログアウト（`auth.signout.tsx`）は **POST のみ** で `destroySession` を行い `/spaces` へ。GET は一覧へ退避（破棄しない）。
+
+### 3.6 利用規約・プライバシーポリシーと同意取得
+
+- 本文は `app/content/legal.ts` が単一の真実（`TERMS` / `PRIVACY` / `LEGAL_VERSION` / `OPERATOR`）。`/terms`・`/privacy` は `LegalDocumentView`（`app/components/legal-document.tsx`）で描画するだけで、本文を二重に持たない。
+- **改定したら `LEGAL_VERSION` を更新する。** ユーザーが同意した版は `User.agreedTermsVersion` に記録され、「いつ・どの版に同意したか」の立証根拠になる。
+- `OPERATOR`（氏名・住所・連絡先・管轄裁判所）が未設定（`{{TODO...}}`）のときは、`/terms`・`/privacy` に警告バナーを表示する（個人情報保護法32条の記載義務漏れの検知）。
+- **同意はホストアカウントを作成する全経路で必須**。UI は `LegalConsentCheckbox`（`app/components/legal-consent.tsx`、`name="agreeTerms"`）。チェックボックスはクライアント側で外せるため、**サーバー側でも必ず検証する**:
+  - トークン方式 … `consumeTokenAndLogin({ agreed })` が未同意なら `reason:"not_agreed"` を返す（`/auth/verify-admin` と `/signup/complete` の両方をここで担保）。監査ログは `auth.register` / `outcome:"denied"` / `message:"terms_not_agreed"`。
+  - メール方式 … `createEmailVerification(xUser, email, agreed)` が未同意なら `error:"not_agreed"`。監査ログは `auth.email.request` / `denied`。
+- メール方式は **User の作成が確認リンク到達時（別ブラウザの可能性あり）** のため、同意は `EmailVerification.agreedTermsVersion / agreedAt` に預け、`consumeEmailVerification` が User へそのまま引き継ぐ（＝同意日時はリンククリック時ではなくフォーム送信時）。
+- ゲスト（ホスト登録しない参加者）は「本サービスの利用をもって同意」とし、`LegalFooter` を `/`（ランディング）と `/spaces` に置いて常時到達できるようにする。
+- **入室前告知**（`spaces.$id.tsx` の「準備完了」オーバーレイ）: ゲストは登録時の同意チェックを通らないため、音声を聞き始める前に全参加者へ要点を提示する。文言は `PRE_JOIN_NOTICE`（`app/content/legal.ts`）が単一の真実で、①記録（録音・録画・スクリーンショット・自動文字起こし等）の全面禁止、②運営者が確認のため入室する場合があること、③「音声を聞く」の押下をもって同意とみなす旨＋規約・ポリシーへのリンク、の3点。**規約本文（第6条・第8条）を変更したらこの文言も必ず見直す。**
+- 規約側で明示している運営上重要な点: 管理者の確認入室（`?spy=1`。参加者に通知される。§6.9）による音声・チャットの確認、アクセス/操作記録の取得、X・プッシュ通知配信事業者など**外国にある第三者への情報送信**。
+- 運営者の氏名・住所はサイト上に常時掲載せず、`contactEmail` への請求に応じて遅滞なく回答する運用（個人情報保護法32条1項の括弧書きが認める方式）。**窓口を放置するとこの方式は成立しない**点に注意。
+
+### 3.7 アカウントの凍結・削除（管理者）
+
+処理の実体は `app/utils/account.server.ts` に集約する（本人の退会と管理者による削除で後始末を共通化するため）。
+
+- **凍結**（`suspendUser`）: `User.suspendedAt` / `suspendedReason` を設定し、**そのユーザーが開催中のスペースを強制終了する**（凍結したのに配信が続く状態を作らない）。終了順序は close-room と同じく「先に `endedAt` を確定 → LiveKit ルーム削除」。
+- **凍結解除**（`unsuspendUser`）: `suspendedAt` / `suspendedReason` を null に戻す。終了させたスペースは復活しない。
+- **削除**（`deleteUserAccount`）: 開催中ルームを閉じたうえで、`NotifyFollow`・`PushSubscription`（xId 文字列で紐づき **Cascade されない**）を明示的に削除してから `User` を削除する。Space / XFollowing は Cascade で消える。**本人の退会（`/account`）も同じ関数を通す**ので、片方だけ後始末を直し忘れることがない。
+- **凍結中の制限**（画面とサーバーの両方でガードする。直接 POST されても止まる）:
+  - `/spaces` … loader で凍結画面（`SuspendedNotice`）を返す。action は 403 とし、作成・削除・フォロー同期を拒否する。
+  - `/spaces/:id` … loader で凍結画面を返す。ホスト・参加者いずれの立場でも入室できない。管理者の確認入室（`isSpy`）は X アカウントを持たないため対象外。
+  - `/account` … loader で凍結画面を返す（サインアウトのみ可能）。
+  - 判定は `getSuspensionByXId(xId)`。ホスト登録を経ないゲスト経路でも弾けるよう、`userId` ではなく **X の ID** で引く。
+- 監査イベント: `admin.user.suspend`（`detail.reason` / `detail.endedSpaces`）／`admin.user.unsuspend`／`admin.user.delete`。
+- 凍結画面には解除の問い合わせ先として `OPERATOR.contactEmail`（§3.6）を表示する。
 
 ---
 
@@ -103,6 +157,10 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 | name | String | 表示名 |
 | profileImageUrl | String | プロフィール画像URL |
 | followingUpdatedAt | DateTime? | フォローリスト最終同期日時 |
+| agreedTermsVersion | String? | 登録時に同意した規約・ポリシーの版（`LEGAL_VERSION`）。規約導入前の既存ユーザーは null（§3.6） |
+| agreedAt | DateTime? | 同意日時。メール登録では「確認メールを要求した時刻」が入る |
+| suspendedAt | DateTime? | 凍結日時。非null = 凍結中（§3.7） |
+| suspendedReason | String? | 凍結理由（管理画面に表示。任意） |
 | createdAt / updatedAt | DateTime | 作成/更新日時 |
 | spaces | Space[] | 作成したスペース |
 | followings | XFollowing[] | フォロー対象（1対多） |
@@ -158,7 +216,7 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 - 入室制御用の `XFollowing` とは別物（公開スペース通知の宛先）。
 
 ### マイグレーション履歴（時系列）
-`init` → `add_following_relation` → `add_approval_required` → `add_profile_to_space_access` → `accepting_requests_status` → `add_is_listed` → `add_push_subscription` → `add_notify_follow` → `add_space_status`（endedAt/totalParticipants + SpaceParticipant） → `add_registration_token` → `add_space_access_reminder`（remindedAt） → `add_space_presence_event`（SpacePresenceEvent）。
+`init` → `add_following_relation` → `add_approval_required` → `add_profile_to_space_access` → `accepting_requests_status` → `add_is_listed` → `add_push_subscription` → `add_notify_follow` → `add_space_status`（endedAt/totalParticipants + SpaceParticipant） → `add_registration_token` → `add_space_access_reminder`（remindedAt） → `add_space_presence_event`（SpacePresenceEvent） → `add_email_verification_and_smtp`（EmailVerification/SmtpConfig） → `add_terms_agreement`（User/EmailVerification に `agreedTermsVersion`・`agreedAt`。§3.6） → `add_user_suspension`（User に `suspendedAt`・`suspendedReason`。§3.7）。
 
 ---
 
@@ -173,6 +231,7 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 | `/auth/twitter/callback` | `auth.twitter.callback.tsx` | OAuth コールバック処理 |
 | `/signup` | `signup.tsx` | サーバー登録案内（X連携ボタン） |
 | `/signup/complete` | `signup.complete.tsx` | 登録トークンでホスト登録確定 |
+| `/auth/verify-email` | `auth.verify-email.tsx` | メール確認リンクの着地。トークン消費でホスト登録確定（§3.3.1） |
 | `/auth/verify-admin` | `auth.verify-admin.tsx` | ホスト作成（トークン） or ゲスト進行の選択 |
 | `/auth/signout` | `auth.signout.tsx` | ログアウト（POST） |
 | `/following` | `following.tsx` | 通知フォロー中ホストの一覧・解除 |
@@ -180,6 +239,9 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 | `/admin` | `admin.tsx` | 管理ダッシュボード（登録トークン発行・管理） |
 
 | `/admin/logs` | `admin.logs.tsx` | 監査ログ閲覧（IP・アカウント横断検索、レスポンシブ。§6.8） |
+| `/admin/smtp` | `admin.smtp.tsx` | SMTP 設定・テスト送信（管理者。§3.3.3） |
+| `/terms` | `terms.tsx` | 利用規約（公開・認証不要。§3.6） |
+| `/privacy` | `privacy.tsx` | プライバシーポリシー（公開・認証不要。§3.6） |
 | `/livekit/webhook` | `livekit.webhook.tsx` | LiveKit webhook 受信（署名検証。入退室=`participant_joined/left`・`room_finished` の権威ソース。§6.3） |
 
 > UI補助コンポーネントは `app/components/alert.tsx`（`useAlert`/`useConfirm`）のみ共通化。その他（`SpaceGrid`, `ChatBox`, `NudgeModal`, `ReactionController` 等）は各ルートファイル内に定義。
@@ -202,9 +264,9 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 ### 6.3 スペース詳細（音声ルーム / `/spaces/:id`）
 
 #### 入室ガード（loader）
-1. `?spy=1` かつ管理者セッション → **スパイモード**（`canPublish:false`, `hidden:true` の聴取専用トークン）。
+1. `?spy=1` かつ管理者セッション → **管理者の確認入室**（`canPublish:false` の聴取専用トークン。`hidden` は付けず参加者に見える。§6.9）。
 2. `id === "new"` → `/spaces` へリダイレクト。
-3. **未認証**（非スパイ）: ボット（OGPクローラー）には OGP 用最小データのみ返却、それ以外は `auth_redirect_to` を保存して X 認証へ。
+3. **未認証**（非・管理者確認入室）: ボット（OGPクローラー）には OGP 用最小データのみ返却、それ以外は `auth_redirect_to` を保存して X 認証へ。
 4. **終了済み**（`endedAt` あり）: トークンを発行せず終了ステータス用データ（配信時間・合計参加人数・終了時刻）を返す。
 5. **承認要否判定**: `isApprovalRequired=true` なら全非ホストが承認必須。false の場合は「ホストが `XFollowing` でフォローしている人」は自動入室（`SpaceAccess` を `APPROVED` に upsert）、それ以外は承認制。
 6. `myAccess.status === 'DENIED'` は **403**。
@@ -246,7 +308,7 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 #### チャット/画像/履歴同期（LiveKit DataChannel）
 - **テキストチャット**: `type=CHAT`。URL自動リンク化。`DELETE_CHAT` で「削除されました」表示に置換。
 - **画像送信**: base64化し 8000バイト単位のチャンク（`IMAGE_CHUNK`）で分割送信・再結合。クリップボード貼り付け対応。
-- **入退室記録**: 発生源は **LiveKit webhook（サーバ権威）**。`livekit.webhook.tsx` が `participant_joined`/`participant_left`/`room_finished` を受信し、`presence.server.ts` が **猶予つきデバウンス（8秒）** で確定させる（意図せぬリロード/瞬断は「継続入室」とみなし記録しない）。確定分のみ `SpacePresenceEvent` に保存し、同時に OpenSearch へ監査ログ（`space.join`/`space.leave`）を送る。画面表示はこの DB を loader が読み、5秒ポーリングで更新する（全員同一）。スパイ（`__admin_` identity）は記録対象外。参加者本人の接続元IPは webhook に含まれないため、本人のページ読込時（loader のトークン発行）に控えた IP をログへ紐付ける。
+- **入退室記録**: 発生源は **LiveKit webhook（サーバ権威）**。`livekit.webhook.tsx` が `participant_joined`/`participant_left`/`room_finished` を受信し、`presence.server.ts` が **猶予つきデバウンス（8秒）** で確定させる（意図せぬリロード/瞬断は「継続入室」とみなし記録しない）。確定分のみ `SpacePresenceEvent` に保存し、同時に OpenSearch へ監査ログ（`space.join`/`space.leave`）を送る。画面表示はこの DB を loader が読み、5秒ポーリングで更新する（全員同一）。管理者の確認入室（`__admin_` identity）も**記録対象に含める**（参加者への通知のため。§6.9）。参加者本人の接続元IPは webhook に含まれないため、本人のページ読込時（loader のトークン発行）に控えた IP をログへ紐付ける。
   > 旧実装（クライアント DataChannel の `type=PRESENCE` 自己申告＋ホスト検知）はリロード/切断で不正確だったため、上記の webhook 駆動へ置き換え済み。
 - **チャット履歴同期**: 新規参加者が接続後1度だけ `REQUEST_HISTORY` を送信 → 既存参加者が全履歴を 30000バイト単位（`HISTORY_CHUNK`）でリクエスト元へ返送。受信側は id 名寄せ＋`timestamp→id` で決定的整列。
 - 通知音は Web Audio 合成。他参加者入室時にも控えめな音。
@@ -303,6 +365,19 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 - 管理者セッション限定。種別・キーワード・**接続元IP（完全一致/CIDR）**・**アカウント（xId/username/userId）**・結果(outcome)・レベル・期間(JST)で絞り込み。
 - 新しい順・ページング。各行に種別バッジ・IP・アカウント・ステータス・本文・生データ展開。OpenSearch 接続状態バッジを表示。
 - レスポンシブ（グリッド／カードレイアウト）。アイコンは導入済みの `@heroicons/react` を使用。
+
+### 6.9 管理者の確認入室（`?spy=1`）
+
+安全な運営・違反行為の調査のため、管理者が聴取専用でスペースに入れる。**参加者に知らせずに聴くことはしない**（通信の秘密の観点。規約・ポリシーにも明記＝§3.6）。
+
+- 入室条件: 管理者セッション（`isAdmin`）＋ `?spy=1`。X 連携は不要で、承認制・フォロー判定を通さない。
+- トークン（`createSpyToken`）は `canPublish:false`（発話不可）／`canSubscribe:true`（聴取可）／`canPublishData:true`（チャット履歴同期の要求のみ）。**`hidden` は付けない** ＝ 通常の参加者として LiveKit に見える。
+- identity は `__admin_<adminId>`、表示名は `管理者（確認中）`（`app/utils/participants.ts` の `ADMIN_IDENTITY_PREFIX` / `ADMIN_DISPLAY_NAME` が単一の真実）。
+- 参加者への通知経路は3つ:
+  1. `AdminPresenceBanner`（`components/space/live.tsx`）が `useParticipants()` から管理者を検出し、全員にバナーを表示。
+  2. 参加者一覧に管理者タイルを表示（目アイコン＋琥珀色。マイク状態は出さない／名指しリアクションの対象外）。
+  3. LiveKit webhook 経由で入退室記録（`SpacePresenceEvent`）に残る＝既存メンバーには入室音も鳴る。
+- 管理者は `ParticipantRegistrar` を実行しないため **合計参加人数には計上されない**。発言・チャット・リアクション送信の UI は出さない。共有導線（URLコピー等）も出さない（`?spy=1` 付き URL の流出防止）。
 
 ---
 
@@ -371,4 +446,4 @@ Twitter Spaces / Clubhouse に類似した音声ルーム機能を、LiveKit を
 | フォロー限定 | 承認制でない場合、ホストのフォロワー（`XFollowing`）のみ入室可能とする制御 |
 | 通知フォロー | 視聴者がホストの公開スペース開始通知を受け取る関係（`NotifyFollow`） |
 | 催促（リマインド） | 承認待ち申請者がホストへ承認を促す操作（`remindedAt`） |
-| スパイモード | 管理者が聴取専用（非表示）で入室する診断用モード（`?spy=1`） |
+| 管理者の確認入室 | 管理者が聴取専用で入室する診断用モード（`?spy=1`）。参加者一覧・バナー・入退室記録で全員に通知される（§6.9） |

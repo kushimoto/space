@@ -4,6 +4,7 @@ import crypto from "crypto";
 import type { Session } from "react-router";
 import { db } from "~/utils/db.server";
 import { logSystem, logOperation } from "~/utils/log.server";
+import { LEGAL_VERSION } from "~/content/legal";
 
 type XUser = { xId: string; username: string; name: string; profileImageUrl: string };
 
@@ -34,7 +35,9 @@ export async function validateRegistrationToken(rawToken: string | null | undefi
 //  - 単回使用・期限切れは updateMany の where 条件で担保（同時実行でも二重消費しない）。
 export async function consumeRegistrationToken(
   rawToken: string | null | undefined,
-  xUser: XUser
+  xUser: XUser,
+  // 📜 同意した規約の版。User 作成時にそのまま記録する（呼び出し側で同意済みを検証してから渡す）。
+  agreedTermsVersion?: string
 ): Promise<
   | { user: Awaited<ReturnType<typeof db.user.create>>; alreadyRegistered?: boolean }
   | { error: "invalid" | "create_failed" }
@@ -61,6 +64,7 @@ export async function consumeRegistrationToken(
         username: xUser.username,
         name: xUser.name,
         profileImageUrl: xUser.profileImageUrl,
+        ...(agreedTermsVersion ? { agreedTermsVersion, agreedAt: new Date() } : {}),
       },
     });
     return { user };
@@ -78,15 +82,30 @@ export async function consumeRegistrationToken(
  * auth.verify-admin と signup.complete で重複していたフロー（消費→userId設定→監査ログ）を集約。
  * 呼び出し側固有の差分（auth_redirect_to / xUser の unset、遷移先）は各ルートで扱う。
  *   成功: session に userId をセット済みで { ok: true, userId } を返す
- *   失敗: 監査ログ（auth.register / failure）を記録済みで { ok: false } を返す
+ *   失敗: 監査ログ（auth.register / failure）を記録済みで { ok: false, reason } を返す
+ *
+ * 📜 規約同意は「アカウントを作る全経路で必須」なのでここで検証する。
+ *   チェックボックスはクライアント側で外せるため、フォームの required だけに頼らない。
  */
 export async function consumeTokenAndLogin(args: {
   request: Request;
   session: Session;
   code: unknown;
   xUser: XUser;
-}): Promise<{ ok: true; userId: string } | { ok: false }> {
-  const result = await consumeRegistrationToken(args.code as string, args.xUser);
+  /** 利用規約・プライバシーポリシーに同意したか（フォームのチェックボックス由来） */
+  agreed: boolean;
+}): Promise<{ ok: true; userId: string } | { ok: false; reason: "not_agreed" | "invalid_token" }> {
+  if (!args.agreed) {
+    await logOperation({
+      request: args.request,
+      action: "auth.register",
+      outcome: "denied",
+      message: "terms_not_agreed",
+    });
+    return { ok: false, reason: "not_agreed" };
+  }
+
+  const result = await consumeRegistrationToken(args.code as string, args.xUser, LEGAL_VERSION);
   if ("error" in result) {
     await logOperation({
       request: args.request,
@@ -94,7 +113,7 @@ export async function consumeTokenAndLogin(args: {
       outcome: "failure",
       message: result.error,
     });
-    return { ok: false };
+    return { ok: false, reason: "invalid_token" };
   }
   args.session.set("userId", result.user.id);
   await logOperation({
@@ -102,6 +121,7 @@ export async function consumeTokenAndLogin(args: {
     action: "auth.register",
     outcome: "success",
     target: { type: "user", id: result.user.id },
+    detail: { via: "token", agreedTermsVersion: result.alreadyRegistered ? undefined : LEGAL_VERSION },
   });
   return { ok: true, userId: result.user.id };
 }

@@ -12,7 +12,8 @@ import {
   ArrowLeftIcon,
   StarIcon,
   LinkIcon,
-  EyeSlashIcon,
+  EyeIcon,
+  NoSymbolIcon,
   BellAlertIcon,
 } from "@heroicons/react/24/outline";
 import { StarIcon as StarIconSolid } from "@heroicons/react/24/solid";
@@ -38,8 +39,22 @@ import {
   ReactionController,
   ParticipantList,
   AudioController,
+  AdminPresenceBanner,
+  BgmController,
+  BgmSync,
+  BgmIndicator,
+  useReactions,
 } from "~/components/space/live";
-import { playTone } from "~/components/space/audio";
+import { ADMIN_IDENTITY_PREFIX, ADMIN_DISPLAY_NAME } from "~/utils/participants";
+import { PRE_JOIN_NOTICE } from "~/content/legal";
+import { SuspendedNotice } from "~/components/suspended-notice";
+import { getSuspensionByXId } from "~/utils/account.server";
+import { playTone, isBgmTrackId, DEFAULT_BGM_TRACK, type BgmTrackId } from "~/components/space/audio";
+
+// DB の文字列を既知のトラックIDへ丸める（不明値は既定曲に落とす）。
+function toBgmTrackId(v: unknown): BgmTrackId {
+  return isBgmTrackId(v) ? v : DEFAULT_BGM_TRACK;
+}
 import type { Route } from "./+types/spaces.$id";
 
 // --- Loader ---
@@ -48,7 +63,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   const xUser = session.get("xUser");
   const { id: spaceId } = params;
 
-  // 🕵️ 管理者のこっそり入室（?spy=1）。完全不可視・聴取専用で入る（X連携不要）。
+  // 👁 管理者の確認入室（?spy=1）。聴取専用で入る（X連携不要）。参加者一覧に表示され全員に通知される。
   const isSpy = session.get("isAdmin") === true && new URL(request.url).searchParams.get("spy") === "1";
 
   // "/spaces/new" は実在するスペースではなく（過去の作成画面の名残）、
@@ -61,10 +76,19 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     if (isbot(request.headers.get("user-agent") ?? "")) {
       const space = await db.space.findUnique({ where: { id: spaceId }, include: { user: true } });
       if (!space) throw data("スペースが見つかりません", { status: 404 });
-      return { ogOnly: true as const, space, url: request.url };
+      return { ogOnly: true as const, suspended: false as const, space, url: request.url };
     }
     session.set("auth_redirect_to", `/spaces/${spaceId}`);
     return redirect(`/auth/twitter?redirectTo=/spaces/${spaceId}`);
+  }
+
+  // 🚫 凍結アカウントは入室できない（ホスト・参加者いずれの立場でも。§3.7）。
+  //   管理者の確認入室（isSpy）は X アカウントを持たないので対象外。
+  if (!isSpy) {
+    const suspension = await getSuspensionByXId(xUser!.xId);
+    if (suspension?.suspendedAt) {
+      return { ogOnly: false as const, ended: false as const, suspended: true as const, suspendedReason: suspension.suspendedReason };
+    }
   }
 
   const space = await db.space.findUnique({ where: { id: spaceId }, include: { user: true, accessRequests: true } });
@@ -76,7 +100,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     const durationSec = Math.max(0, Math.floor((space.endedAt.getTime() - space.createdAt.getTime()) / 1000));
     // 終了時刻は JST 固定で整形しておく（クライアント整形だとSSRとハイドレーション不一致になるため）。
     const endedAtLabel = formatJst(space.endedAt);
-    return { ogOnly: false as const, ended: true as const, space, durationSec, totalParticipants: space.totalParticipants, endedAtLabel, url: request.url };
+    return { ogOnly: false as const, suspended: false as const, ended: true as const, space, durationSec, totalParticipants: space.totalParticipants, endedAtLabel, url: request.url };
   }
 
   // 入退室記録（表示用）。LiveKit webhook が確定・保存した権威データを読む。
@@ -88,16 +112,18 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     select: { id: true, kind: true, name: true, profileImageUrl: true, at: true },
   });
 
-  // 🕵️ スパイ（管理者・不可視）: 承認制などを一切通さず、hidden の聴取専用トークンを発行する。
-  //   canPublish:false=発話不可 / hidden:true=他参加者に見えず入室音も出ない / canSubscribe:true=音声を聞ける
+  // 👁 管理者の確認入室: 承認制などを一切通さず、聴取専用トークンを発行する。
+  //   canPublish:false=発話不可 / canSubscribe:true=音声を聞ける（hidden は付けない＝参加者から見える）
   //   canPublishData:true はチャット履歴同期(REQUEST_HISTORY 送信)のためだけに付与（送信UIは全て隠す）。
   if (isSpy) {
     const adminId = (session.get("adminId") as string) || "unknown";
-    const spyUser = { xId: `__admin_${adminId}`, name: "（管理者・不可視）", username: "admin", profileImageUrl: "" };
+    const spyUser = { xId: `${ADMIN_IDENTITY_PREFIX}${adminId}`, name: ADMIN_DISPLAY_NAME, username: "admin", profileImageUrl: "" };
     const token = await createSpyToken({ roomId: spaceId, identity: spyUser.xId, name: spyUser.name });
     return {
-      ogOnly: false as const, ended: false as const, space, livekitUrl: process.env.LIVEKIT_WS_URL!, token,
+      ogOnly: false as const, suspended: false as const, ended: false as const, space, livekitUrl: process.env.LIVEKIT_WS_URL!, token,
       currentUser: spyUser, myAccess: undefined, url: request.url, isFollowingHost: false, requiresApproval: false, isSpy: true as const, presenceEvents,
+      // 🎵 BGM 状態（サーバが唯一の真実）。serverNowMs はクライアント時計の補正（再生位置の同期）に使う。
+      bgmStartedAtMs: space.bgmStartedAt?.getTime() ?? null, bgmTrackId: toBgmTrackId(space.bgmTrack), serverNowMs: Date.now(),
     };
   }
 
@@ -167,12 +193,17 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     }
   }
 
-  return { ogOnly: false as const, ended: false as const, space, livekitUrl: process.env.LIVEKIT_WS_URL!, token, currentUser: xUser, myAccess, url: request.url, isFollowingHost, requiresApproval, isSpy: false as const, presenceEvents };
+  return {
+    ogOnly: false as const, suspended: false as const, ended: false as const, space, livekitUrl: process.env.LIVEKIT_WS_URL!, token, currentUser: xUser, myAccess, url: request.url, isFollowingHost, requiresApproval, isSpy: false as const, presenceEvents,
+    // 🎵 BGM 状態（サーバが唯一の真実）。serverNowMs はクライアント時計の補正（再生位置の同期）に使う。
+    bgmStartedAtMs: space.bgmStartedAt?.getTime() ?? null, bgmTrackId: toBgmTrackId(space.bgmTrack), serverNowMs: Date.now(),
+  };
 }
 
 // 🔗 リンク共有時のOGP（ホストのアイコン画像＋スペースタイトル）
 export function meta({ loaderData }: Route.MetaArgs) {
-  if (!loaderData) return [{ title: "Spaces" }];
+  // 凍結ガードで抜けた場合は space を持たないため、既定タイトルのみ返す。
+  if (!loaderData || loaderData.suspended) return [{ title: "Spaces" }];
 
   const { space, url } = loaderData;
   const title = space.name;
@@ -234,6 +265,28 @@ export async function action({ request, params }: Route.ActionArgs) {
       target: { type: "space", id: spaceId, name: space.name },
       detail: { hostXId },
     });
+    return null;
+  }
+
+  // 🎵 BGM の開始/停止。状態はサーバ（Space.bgmStartedAt）が唯一の真実として持ち、
+  //   各クライアントは loader の再検証（約5秒周期）で追従する（BgmSync 参照）。
+  //   開始はホストのみ。停止は「誰かが話し始めたら自動 OFF」を話者自身の端末が反映するため、
+  //   入室資格のある参加者にも許可する（悪用されても止まるだけで、ホストが流し直せる）。
+  if (intent === "bgm-start" || intent === "bgm-stop") {
+    const space = await db.space.findUnique({ where: { id: spaceId }, include: { user: true, accessRequests: true } });
+    if (!space) return data({ error: "スペースが見つかりません" }, { status: 404 });
+    if (space.endedAt) return data({ error: "終了済みのスペースです" }, { status: 400 });
+    const isHost = space.user.xId === xUser.xId;
+    if (intent === "bgm-start") {
+      if (!isHost) return data({ error: "ホストのみ操作できます" }, { status: 403 });
+      const track = toBgmTrackId(formData.get("track"));
+      await db.space.update({ where: { id: spaceId }, data: { bgmStartedAt: new Date(), bgmTrack: track } });
+    } else {
+      const myAccess = space.accessRequests.find((r) => r.userId === xUser.xId);
+      const canStop = isHost || myAccess?.status === "APPROVED" || !space.isApprovalRequired;
+      if (!canStop) return data({ error: "権限がありません" }, { status: 403 });
+      await db.space.update({ where: { id: spaceId }, data: { bgmStartedAt: null } });
+    }
     return null;
   }
 
@@ -463,6 +516,9 @@ export async function action({ request, params }: Route.ActionArgs) {
 export default function SpaceDetail() {
   const loaderData = useLoaderData<typeof loader>();
 
+  // 🚫 凍結アカウント（§3.7）
+  if (loaderData.suspended) return <SuspendedNotice reason={loaderData.suspendedReason} />;
+
   // 🕷️ OGPクローラー向けの最小レンダリング（JSは実行されず、必要なのは<head>のOGタグのみ）
   if (loaderData.ogOnly) {
     return (
@@ -483,7 +539,7 @@ export default function SpaceDetail() {
 function SpaceLive() {
   const loaderData = useLoaderData<typeof loader>();
   // 親（SpaceDetail）で分岐済み。ここでの絞り込みは型のためで、実際には常に false。
-  if (loaderData.ogOnly || loaderData.ended) return null;
+  if (loaderData.suspended || loaderData.ogOnly || loaderData.ended) return null;
 
   const { space, livekitUrl, token, currentUser, myAccess, isFollowingHost, requiresApproval, isSpy, presenceEvents } = loaderData;
 
@@ -497,7 +553,8 @@ function SpaceLive() {
   if (token && !tokenRef.current) tokenRef.current = token;
   const stableToken = tokenRef.current;
 
-  const [reactions, setReactions] = React.useState<Record<string, string>>({});
+  // リアクションの表示と自動消去（連打時のタイマー競合対策込み）はフックに集約。
+  const { reactions, showReaction } = useReactions();
   const [messages, setMessages] = React.useState<Array<{ id: string, sender: string, text: string, timestamp: string }>>([]);
   const [isAudioStarted, setIsAudioStarted] = React.useState(false);
   const [toasts, setToasts] = React.useState<Array<{ id: string; message: string; emoji?: string }>>([]);
@@ -676,8 +733,8 @@ function SpaceLive() {
     const isPending = myAccess?.status === 'PENDING';
     const isDenied = myAccess?.status === 'DENIED';
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-900 text-white">
-        <div className="text-center space-y-4 p-6">
+      <div className="min-h-screen flex items-center justify-center bg-slate-900 text-white p-4">
+        <div className="w-full max-w-sm text-center space-y-4 p-2 sm:p-6">
           {isDenied ? (
             <div className="bg-rose-900/20 p-6 rounded-lg border border-rose-900 text-rose-400">
               <h2 className="text-xl font-bold mb-2">入室できません</h2>
@@ -736,44 +793,73 @@ function SpaceLive() {
       )}
       {!isAudioStarted && (
         <div className="fixed inset-0 bg-slate-900/90 z-50 flex items-center justify-center p-6 text-center">
-          <div className="bg-slate-800 p-8 rounded-2xl border border-slate-700 shadow-2xl w-full max-w-md">
-            <h2 className="text-xl font-bold mb-6">準備完了</h2>
+          <div className="bg-slate-800 p-6 sm:p-8 rounded-2xl border border-slate-700 shadow-2xl w-full max-w-md">
+            <h2 className="text-xl font-bold mb-4">準備完了</h2>
+
+            {/* 📜 入室前の告知。ゲストは登録時の同意チェックを通らないため、
+                規約の要点（記録の禁止・運営者の確認入室）に触れる確実な機会をここで作る。 */}
+            <div className="text-left text-xs text-slate-300 leading-relaxed bg-slate-900/60 border border-slate-700 rounded-lg p-3 mb-5 space-y-1.5">
+              <p className="flex items-start gap-1.5">
+                <NoSymbolIcon className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" aria-hidden="true" />
+                <span>{PRE_JOIN_NOTICE.recording}</span>
+              </p>
+              <p className="flex items-start gap-1.5">
+                <EyeIcon className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
+                <span>{PRE_JOIN_NOTICE.monitoring}</span>
+              </p>
+              <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-700/70">
+                <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-indigo-400 hover:underline">利用規約</Link>
+                {" ・ "}
+                <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-indigo-400 hover:underline">プライバシーポリシー</Link>
+                <span className="block mt-0.5">{PRE_JOIN_NOTICE.consent}</span>
+              </p>
+            </div>
+
             <button onClick={() => setIsAudioStarted(true)} className="w-full inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-500 py-4 rounded-xl font-bold transition-all text-lg"><SpeakerWaveIcon className="w-6 h-6 shrink-0" aria-hidden="true" />音声を聞く</button>
           </div>
         </div>
       )}
       <div className="max-w-4xl mx-auto space-y-6">
-        <div className="flex justify-between items-center text-sm">
-          <Link to={isSpy ? "/admin" : "/spaces"} className="inline-flex items-center gap-1 text-slate-400 hover:text-indigo-400"><ArrowLeftIcon className="w-4 h-4 shrink-0" aria-hidden="true" />{isSpy ? "管理画面" : "一覧"}</Link>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <Link to={isSpy ? "/admin" : "/spaces"} className="inline-flex items-center gap-1 shrink-0 text-slate-400 hover:text-indigo-400"><ArrowLeftIcon className="w-4 h-4 shrink-0" aria-hidden="true" />{isSpy ? "管理画面" : "一覧"}</Link>
           {/* ⏱ 経過時間（開催開始からの経過）を画面上部に表示 */}
           <ElapsedTimer startedAt={space.createdAt} />
           {isSpy ? (
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-3 py-1 rounded-full border border-indigo-700 bg-indigo-900/40 text-indigo-200"><EyeSlashIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />不可視で閲覧中</span>
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold px-3 py-1 rounded-full border border-amber-700 bg-amber-900/40 text-amber-200"><EyeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />管理者として確認中</span>
           ) : (
-            <div className="flex items-center space-x-2 bg-slate-850 px-3 py-1 rounded-full border border-slate-700">
-              <span className="text-slate-400">@{currentUser.username}</span>
-              <Form method="post" action="/auth/signout"><button type="submit" className="text-rose-400 text-xs">退出</button></Form>
+            <div className="flex items-center gap-2 min-w-0 bg-slate-850 px-3 py-1 rounded-full border border-slate-700">
+              <span className="text-slate-400 truncate">@{currentUser.username}</span>
+              <Form method="post" action="/auth/signout" className="shrink-0"><button type="submit" className="text-rose-400 text-xs">退出</button></Form>
             </div>
           )}
         </div>
 
         {isSpy && (
           <div className="flex items-start gap-2 bg-indigo-950/40 border border-indigo-800/60 text-indigo-200 text-xs rounded-lg px-4 py-3">
-            <EyeSlashIcon className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <span>管理者として<strong className="mx-1">完全に不可視・聴取専用</strong>で閲覧しています。他の参加者にはあなたは見えず、参加人数にも数えられません。発言・チャット・リアクションは送れません。</span>
+            <EyeIcon className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>管理者として<strong className="mx-1">聴取専用</strong>で確認しています。<strong className="mx-1">あなたの入室は参加者全員に通知されています</strong>（参加者一覧に表示され、入退室記録にも残ります）。参加人数には数えられず、発言・チャット・リアクションは送れません。</span>
           </div>
         )}
 
         <LiveKitRoom key={isAuthorized ? "authorized" : "unauthorized"} video={false} audio={false} token={stableToken} serverUrl={livekitUrl} connect={!!stableToken && isAuthorized} className="bg-slate-800/60 border border-slate-700 rounded-xl p-4 sm:p-6 flex flex-col">
           <KickHandler onDisconnected={handleRoomDisconnected} />
-          {/* スパイは参加者として記録しない（合計参加人数に計上しない） */}
+          {/* 管理者は参加者として記録しない（合計参加人数に計上しない） */}
           {!isSpy && <ParticipantRegistrar />}
-          <RoomEventListener setMessages={setMessages} messagesRef={messagesRef} setReactions={setReactions} setToasts={setToasts} />
-          
+          <RoomEventListener setMessages={setMessages} messagesRef={messagesRef} showReaction={showReaction} setToasts={setToasts} />
+          {/* 🎵 BGM：サーバ状態（bgmStartedAt）への追従。全参加者（管理者の確認入室も含む）に置く */}
+          <BgmSync startedAtMs={loaderData.bgmStartedAtMs} serverNowMs={loaderData.serverNowMs} trackId={loaderData.bgmTrackId} />
+
+          {/* 👁 管理者が確認のため入室しているとき、全参加者へ明示的に知らせる */}
+          <AdminPresenceBanner />
+
           <div className="flex flex-col gap-4 mb-6">
             <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-start">
               <div className="flex-1 min-w-0">
-                <span className="text-[10px] font-bold uppercase text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">● LIVE</span>
+                <span className="inline-flex items-center gap-2 max-w-full">
+                  <span className="shrink-0 text-[10px] font-bold uppercase text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">● LIVE</span>
+                  {/* 🎵 BGM再生中の表示（ホスト以外の参加者もここで気付ける） */}
+                  <BgmIndicator startedAtMs={loaderData.bgmStartedAtMs} trackId={loaderData.bgmTrackId} />
+                </span>
                 {currentUser.xId === space.user.xId ? (
                   <TitleEditor currentName={space.name} fetcher={titleFetcher} saved={titleSaved} />
                 ) : (
@@ -797,12 +883,12 @@ function SpaceLive() {
                   </fetcher.Form>
                 )}
               </div>
-              {/* 共有系（安全な操作）。スパイ時は共有導線を出さない（?spy=1 付きURL流出も防ぐ）。 */}
+              {/* 共有系（安全な操作）。管理者の確認入室時は共有導線を出さない（?spy=1 付きURL流出も防ぐ）。 */}
               {!isSpy && (
               <div className="flex flex-wrap gap-2 shrink-0 sm:justify-end sm:max-w-[60%]">
                 <button
                   onClick={() => { navigator.clipboard.writeText(window.location.href); showAlert("URLをコピーしました", { variant: "success" }); }}
-                  className="inline-flex items-center gap-1.5 text-xs bg-slate-700 hover:bg-slate-600 px-3 py-2 rounded-lg text-white font-bold transition-colors"
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 text-xs bg-slate-700 hover:bg-slate-600 px-3 py-2 rounded-lg text-white font-bold transition-colors"
                 >
                   <LinkIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
                   URLをコピー
@@ -814,7 +900,7 @@ function SpaceLive() {
                       const shareUrl = `https://x.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(window.location.href)}`;
                       window.open(shareUrl, "_blank", "noopener,noreferrer");
                     }}
-                    className="text-xs bg-black hover:bg-slate-800 border border-slate-600 px-3 py-2 rounded-lg text-white font-bold transition-colors"
+                    className="flex-1 sm:flex-none text-xs bg-black hover:bg-slate-800 border border-slate-600 px-3 py-2 rounded-lg text-white font-bold transition-colors"
                   >
                     𝕏 で参加を呼びかける
                   </button>
@@ -850,6 +936,11 @@ function SpaceLive() {
                   </label>
                 </Form>
                 
+                {/* 🎵 BGM（ホストのみ操作可能／全参加者の端末で鳴る） */}
+                <div className="border-t border-slate-700 pt-3">
+                  <BgmController startedAtMs={loaderData.bgmStartedAtMs} trackId={loaderData.bgmTrackId} />
+                </div>
+
                 <AccordionPanel title="参加リクエスト・管理" defaultOpen={false} badges={(() => {
                   const base = "inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 text-[10px] font-bold rounded-full";
                   const pending = space.accessRequests.filter(r => r.status === 'PENDING').length;
@@ -867,15 +958,15 @@ function SpaceLive() {
                     <p className="text-xs text-slate-500 italic px-1 pb-1">まだ参加リクエストはありません</p>
                   )}
                   {space.accessRequests.map(req => (
-                    <div key={req.userId} className="flex justify-between items-center text-sm mb-2 p-2 bg-slate-700/30 rounded">
-                      <div className="flex items-center gap-2">
-                        <img src={req.profileImageUrl || "/default-avatar.svg"} className="w-6 h-6 rounded-full" alt="" />
-                        <span>{req.userName || req.userId}</span>
-                        <span className={`text-[9px] px-1.5 rounded ${req.status === 'APPROVED' ? 'bg-emerald-900 text-emerald-300' : req.status === 'DENIED' ? 'bg-rose-900 text-rose-300' : 'bg-amber-900 text-amber-300'}`}>
+                    <div key={req.userId} className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 text-sm mb-2 p-2 bg-slate-700/30 rounded">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <img src={req.profileImageUrl || "/default-avatar.svg"} className="w-6 h-6 rounded-full shrink-0" alt="" />
+                        <span className="truncate">{req.userName || req.userId}</span>
+                        <span className={`shrink-0 text-[9px] px-1.5 rounded ${req.status === 'APPROVED' ? 'bg-emerald-900 text-emerald-300' : req.status === 'DENIED' ? 'bg-rose-900 text-rose-300' : 'bg-amber-900 text-amber-300'}`}>
                           {req.status === 'APPROVED' ? '承認済み' : req.status === 'DENIED' ? '拒否' : '申請中'}
                         </span>
                       </div>
-                      <fetcher.Form method="post">
+                      <fetcher.Form method="post" className="shrink-0 self-end sm:self-auto">
                         <input type="hidden" name="userId" value={req.userId} />
                         {req.status === 'PENDING' ? (
                           <div className="flex gap-2">
@@ -903,9 +994,9 @@ function SpaceLive() {
 
           <div className="mt-4 border-t border-slate-700 py-3">
             <div className="flex justify-center items-center gap-4">
-              {/* スパイは発話不可（マイク非表示）。音声再生のみ行う。 */}
+              {/* 管理者は発話不可（マイク非表示）。音声再生のみ行う。 */}
               {isSpy ? (
-                <span className="inline-flex items-center gap-2 text-sm text-indigo-300"><SpeakerWaveIcon className="w-5 h-5 shrink-0" aria-hidden="true" />聴取中（不可視）</span>
+                <span className="inline-flex items-center gap-2 text-sm text-amber-300"><SpeakerWaveIcon className="w-5 h-5 shrink-0" aria-hidden="true" />聴取中（管理者・参加者に通知済み）</span>
               ) : (
                 <AudioController />
               )}
@@ -913,7 +1004,7 @@ function SpaceLive() {
             </div>
           </div>
           <div className="pt-4 border-t border-slate-700 flex flex-col gap-4">
-            {!isSpy && <ReactionController setReactions={setReactions} />}
+            {!isSpy && <ReactionController showReaction={showReaction} />}
             <RoomContextWrapper setMessages={setMessages} messages={messages} spy={isSpy} />
             {/* チャットの下：入退室記録（LiveKit webhook が確定した DB データを loader 経由で描画）。 */}
             <PresenceLog events={presenceEvents} />

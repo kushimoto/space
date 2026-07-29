@@ -15,12 +15,17 @@ import {
   BellIcon,
   TrashIcon,
   ArrowRightIcon,
+  MusicalNoteIcon,
 } from "@heroicons/react/24/outline";
 import { useAlert, useConfirm } from "~/components/alert";
+import { LegalFooter } from "~/components/legal-document";
+import { SuspendedNotice } from "~/components/suspended-notice";
+import { getSuspensionByXId } from "~/utils/account.server";
 import { getSessionFromRequest, commitSession } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { saveSubscription, deleteSubscriptionForActor, sendPushToHostFollowers } from "~/utils/push.server";
 import { logOperation, logSystem } from "~/utils/log.server";
+import { BGM_TRACK_OPTIONS, DEFAULT_BGM_TRACK, isBgmTrackId } from "~/components/space/audio";
 import type { Route } from "./+types/spaces";
 
 // 📥 画面表示用のデータ取得
@@ -34,6 +39,14 @@ export async function loader({ request }: Route.LoaderArgs) {
     user = await db.user.findUnique({ where: { id: userId } });
   }
 
+  // 🚫 凍結アカウントは一覧を出さずに凍結画面へ。ホスト登録していないゲストとして
+  //   入り直されても弾けるよう、userId ではなく xId でも判定する（§3.7）。
+  const xUser = session.get("xUser");
+  const suspension = (user?.suspendedAt ? user : null) ?? (await getSuspensionByXId(xUser?.xId));
+  if (suspension?.suspendedAt) {
+    return { suspended: true as const, suspendedReason: suspension.suspendedReason };
+  }
+
   // 全スペースを取得（終了済みは一覧に出さない。終了後はスペースURLでステータスのみ閲覧可）
   const allSpaces = await db.space.findMany({
     where: { endedAt: null },
@@ -41,8 +54,8 @@ export async function loader({ request }: Route.LoaderArgs) {
     orderBy: { createdAt: "desc" },
   });
 
-  const hasXUser = !!session.get("xUser");
-  return { user, allSpaces, vapidPublicKey: process.env.VAPID_PUBLIC_KEY ?? "", hasXUser };
+  const hasXUser = !!xUser;
+  return { suspended: false as const, suspendedReason: null, user, allSpaces, vapidPublicKey: process.env.VAPID_PUBLIC_KEY ?? "", hasXUser };
 }
 
 // 📤 action は変更なし（そのまま利用可能）
@@ -76,6 +89,14 @@ export async function action({ request }: Route.ActionArgs) {
   if (!userId) {
     await logOperation({ request, action: "space.action", outcome: "denied" });
     return redirect("/signup");
+  }
+
+  // 🚫 凍結中はスペースの作成・削除・フォロー同期を一切受け付けない（§3.7）。
+  //   画面側でもガードしているが、直接 POST された場合に備えてここでも止める。
+  const suspension = await getSuspensionByXId(xUser?.xId);
+  if (suspension?.suspendedAt) {
+    await logOperation({ request, action: "space.action", outcome: "denied", message: "account_suspended" });
+    return data({ error: "アカウントが凍結されているため、この操作は実行できません。" }, { status: 403 });
   }
 
   if (intent === "sync-following") {
@@ -118,7 +139,13 @@ export async function action({ request }: Route.ActionArgs) {
     if (!name || name.trim() === "") return data({ error: "名前を入力してください" }, { status: 400 });
     // 公開/非公開の選択。非公開(false)は公開一覧に出ない（URL直リンクでは入室可）。
     const isListed = formData.get("isListed") !== "false";
-    const space = await db.space.create({ data: { name: name.trim(), userId: userId, isListed } });
+    // 🎵 開始時のBGM。曲を選んで作ると最初から自動再生（誰かが話し始めると自動 OFF）。
+    //   「なし」でも部屋に入ってからホストパネルで流せる（bgmTrack は既定曲を入れておく）。
+    const bgmChoice = formData.get("bgm");
+    const bgm = bgmChoice === "none" ? null : isBgmTrackId(bgmChoice) ? bgmChoice : DEFAULT_BGM_TRACK;
+    const space = await db.space.create({
+      data: { name: name.trim(), userId: userId, isListed, bgmStartedAt: bgm ? new Date() : null, bgmTrack: bgm ?? DEFAULT_BGM_TRACK },
+    });
     // 公開スペースなら、このホストを通知フォローしている人にだけプッシュ通知（作成者本人は除外）。
     if (isListed && xUser?.xId) {
       try {
@@ -162,7 +189,18 @@ export async function action({ request }: Route.ActionArgs) {
 }
 
 export default function SpacesIndex({ actionData }: Route.ComponentProps) {
-  const { user, allSpaces, vapidPublicKey, hasXUser } = useLoaderData<typeof loader>();
+  const loaderData = useLoaderData<typeof loader>();
+  if (loaderData.suspended) return <SuspendedNotice reason={loaderData.suspendedReason} />;
+  return <SpacesList actionData={actionData} />;
+}
+
+// 一覧本体。凍結判定は親で済ませているので、ここでは通常表示だけを担う
+// （分岐を親に置くことで、凍結時にフック数が変わる問題を避ける）。
+function SpacesList({ actionData }: { actionData: Route.ComponentProps["actionData"] }) {
+  const loaderData = useLoaderData<typeof loader>();
+  const { user, allSpaces, vapidPublicKey, hasXUser } = loaderData.suspended
+    ? { user: null, allSpaces: [], vapidPublicKey: "", hasXUser: false }
+    : loaderData;
   const navigation = useNavigation();
 
   // フィルタリング
@@ -190,13 +228,13 @@ export default function SpacesIndex({ actionData }: Route.ComponentProps) {
   }, [navigation.state, navigation.formData, actionData]);
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-8">
+    <div className="min-h-screen bg-slate-900 text-white p-4 sm:p-8">
       <div className="max-w-4xl mx-auto space-y-8">
         
         {/* ヘッダー・プロフィール（ログイン中のみ表示） */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-700 pb-5 gap-4">
-          <h1 className="text-2xl font-bold inline-flex items-center gap-1.5"><RectangleStackIcon className="w-5 h-5 shrink-0" aria-hidden="true" />スペース一覧</h1>
-          <div className="flex items-center gap-3">
+          <h1 className="text-xl sm:text-2xl font-bold inline-flex items-center gap-1.5"><RectangleStackIcon className="w-5 h-5 shrink-0" aria-hidden="true" />スペース一覧</h1>
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
             {/* 補助操作はメニューに集約 */}
             <HeaderMenu>
               <PushToggleButton vapidPublicKey={vapidPublicKey} />
@@ -240,9 +278,9 @@ export default function SpacesIndex({ actionData }: Route.ComponentProps) {
 
             {/* 右端はアイデンティティ（プロフィール or サインイン）のみ */}
             {user ? (
-              <div className="flex items-center space-x-3 bg-slate-800 px-4 py-2 rounded-full border border-slate-700">
-                <img src={user.profileImageUrl} className="w-8 h-8 rounded-full" alt="" />
-                <span className="text-sm font-medium">{user.name}</span>
+              <div className="flex items-center gap-3 min-w-0 bg-slate-800 px-4 py-2 rounded-full border border-slate-700">
+                <img src={user.profileImageUrl} className="w-8 h-8 rounded-full shrink-0" alt="" />
+                <span className="text-sm font-medium truncate">{user.name}</span>
               </div>
             ) : (
               <Link
@@ -259,8 +297,9 @@ export default function SpacesIndex({ actionData }: Route.ComponentProps) {
         {user && (
           <div className="bg-slate-800 p-6 rounded-xl border border-slate-700 space-y-4">
             <h2 className="text-lg font-semibold text-indigo-400 inline-flex items-center gap-1.5"><PlusCircleIcon className="w-5 h-5 shrink-0" aria-hidden="true" />新しいスペースを作成</h2>
-            <Form method="post" ref={createFormRef} className="flex flex-col sm:flex-row gap-3">
+            <Form method="post" ref={createFormRef} className="flex flex-col gap-3">
               <input type="hidden" name="intent" value="create" />
+              <div className="flex flex-col sm:flex-row gap-3">
               <input type="text" name="name" required placeholder="スペース名" className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-4 py-2 text-sm" />
               {/* 公開/非公開のセグメント型トグル（ラジオ＋peer、JSなし） */}
               <div className="flex items-center gap-1 bg-slate-900 border border-slate-600 rounded-lg p-1 w-full sm:w-auto" role="radiogroup" aria-label="公開設定">
@@ -273,7 +312,27 @@ export default function SpacesIndex({ actionData }: Route.ComponentProps) {
                   <span className="flex items-center justify-center gap-1.5 w-full text-center cursor-pointer select-none rounded-md px-4 py-1.5 text-sm text-slate-400 transition-colors hover:text-slate-200 peer-checked:bg-slate-600 peer-checked:text-white peer-checked:font-semibold peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-400"><LockClosedIcon className="w-5 h-5 shrink-0" aria-hidden="true" />非公開</span>
                 </label>
               </div>
-              <button type="submit" className="bg-indigo-600 hover:bg-indigo-500 transition-colors px-5 py-2 rounded-lg text-sm whitespace-nowrap">作成する</button>
+              <button type="submit" className="w-full sm:w-auto bg-indigo-600 hover:bg-indigo-500 transition-colors px-5 py-2 rounded-lg text-sm whitespace-nowrap">作成する</button>
+              </div>
+
+              {/* 🎵 開始時のBGM（セグメント型ラジオ）。作成直後から選んだ曲が自動で流れる。 */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs text-slate-400 shrink-0">
+                  <MusicalNoteIcon className="w-4 h-4 shrink-0" aria-hidden="true" />開始時のBGM
+                </span>
+                <div className="flex items-center gap-1 bg-slate-900 border border-slate-600 rounded-lg p-1 w-full sm:w-auto" role="radiogroup" aria-label="開始時のBGM">
+                  {BGM_TRACK_OPTIONS.map((o, i) => (
+                    <label key={o.id} className="flex-1 sm:flex-none">
+                      <input type="radio" name="bgm" value={o.id} defaultChecked={i === 0} className="peer sr-only" />
+                      <span className="flex items-center justify-center w-full text-center cursor-pointer select-none rounded-md px-3 py-1.5 text-xs text-slate-400 transition-colors hover:text-slate-200 peer-checked:bg-indigo-600 peer-checked:text-white peer-checked:font-semibold peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-400">{o.label}</span>
+                    </label>
+                  ))}
+                  <label className="flex-1 sm:flex-none">
+                    <input type="radio" name="bgm" value="none" className="peer sr-only" />
+                    <span className="flex items-center justify-center w-full text-center cursor-pointer select-none rounded-md px-3 py-1.5 text-xs text-slate-400 transition-colors hover:text-slate-200 peer-checked:bg-slate-600 peer-checked:text-white peer-checked:font-semibold peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-400">なし</span>
+                  </label>
+                </div>
+              </div>
             </Form>
           </div>
         )}
@@ -296,6 +355,9 @@ export default function SpacesIndex({ actionData }: Route.ComponentProps) {
             )}
           </section>
         </div>
+
+        {/* ゲストは「利用をもって同意」となるため、一覧からも規約へ到達できるようにする */}
+        <LegalFooter className="pt-4 border-t border-slate-800" />
       </div>
     </div>
   );
@@ -502,17 +564,17 @@ function SpaceGrid({ spaces, isOwner }: { spaces: any[], isOwner: boolean }) {
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
       {spaces.map((space) => (
         <div key={space.id} className="bg-slate-800 p-5 rounded-xl border border-slate-700">
-          <div className="flex justify-between items-start">
-            <h3 className="font-bold text-lg">{space.name}</h3>
+          <div className="flex justify-between items-start gap-2">
+            <h3 className="font-bold text-lg min-w-0 wrap-break-word">{space.name}</h3>
             {isOwner && (
-              <Form method="post" onSubmit={handleDelete}>
+              <Form method="post" onSubmit={handleDelete} className="shrink-0">
                 <input type="hidden" name="intent" value="delete" />
                 <input type="hidden" name="spaceId" value={space.id} />
                 <button type="submit" className="text-red-400 hover:text-red-300"><TrashIcon className="w-5 h-5 shrink-0" aria-hidden="true" /></button>
               </Form>
             )}
           </div>
-          <p className="text-xs text-slate-500 mt-2">Host: {space.user.name}</p>
+          <p className="text-xs text-slate-500 mt-2 truncate">Host: {space.user.name}</p>
           <div className="mt-4 flex justify-end">
             <Link to={`/spaces/${space.id}`} className="inline-flex items-center gap-1 bg-indigo-600 px-4 py-2 rounded-lg text-xs">中に入る<ArrowRightIcon className="w-4 h-4 shrink-0" aria-hidden="true" /></Link>
           </div>

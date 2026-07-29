@@ -19,6 +19,8 @@ import { getSessionFromRequest, destroySession } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { logOperation } from "~/utils/log.server";
 import { formatJst } from "~/utils/datetime";
+import { deleteUserAccount } from "~/utils/account.server";
+import { SuspendedNotice } from "~/components/suspended-notice";
 import type { Route } from "./+types/account";
 
 // 📥 アカウント管理画面のデータ取得（ログイン中のホスト本人専用）
@@ -31,6 +33,11 @@ export async function loader({ request }: Route.LoaderArgs) {
   // アカウントが（別端末で削除された等で）存在しない場合はセッションを破棄して追い返す
   if (!user) {
     return redirect("/spaces", { headers: { "Set-Cookie": await destroySession(session) } });
+  }
+
+  // 🚫 凍結中はアカウント管理も開かせない（§3.7）。解除の問い合わせ先は凍結画面に出す。
+  if (user.suspendedAt) {
+    return { suspended: true as const, suspendedReason: user.suspendedReason };
   }
 
   // 🕑 スペース履歴 = 終了済み（endedAt あり）のスペース。新しい順。
@@ -52,7 +59,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   // 𝕏 X連携フォロー：入室制御用に同期した「Xでフォロー中」の相手（IDのみ保持）
   const xFollowingCount = await db.xFollowing.count({ where: { hostXId: user.xId } });
 
-  return { user, endedSpaces, activeSpaceCount, notifyFollows, xFollowingCount };
+  return { suspended: false as const, suspendedReason: null, user, endedSpaces, activeSpaceCount, notifyFollows, xFollowingCount };
 }
 
 export async function action({ request }: Route.ActionArgs) {
@@ -106,13 +113,9 @@ export async function action({ request }: Route.ActionArgs) {
       });
       return data({ error: "確認のユーザー名が一致しません。" }, { status: 400 });
     }
-    // User 削除で spaces / xFollowing は onDelete: Cascade で消える。
-    // NotifyFollow と PushSubscription は xId 文字列で紐づくため FK カスケードされない。手動で掃除する。
-    await db.$transaction([
-      db.notifyFollow.deleteMany({ where: { OR: [{ followerXId: user.xId }, { hostXId: user.xId }] } }),
-      db.pushSubscription.deleteMany({ where: { OR: [{ userId: user.id }, { xId: user.xId }] } }),
-      db.user.delete({ where: { id: user.id } }),
-    ]);
+    // 後始末（Cascade されない NotifyFollow / PushSubscription の削除、開催中ルームの停止）は
+    // 管理者による削除と共通の deleteUserAccount に集約している（§3.7）。
+    await deleteUserAccount(user);
     await logOperation({
       request,
       action: "account.delete",
@@ -131,8 +134,16 @@ export async function action({ request }: Route.ActionArgs) {
 const formatDate = (value: string | null) => formatJst(value);
 
 export default function Account({ actionData }: Route.ComponentProps) {
-  const { user, endedSpaces, activeSpaceCount, notifyFollows, xFollowingCount } =
-    useLoaderData<typeof loader>();
+  const loaderData = useLoaderData<typeof loader>();
+  if (loaderData.suspended) return <SuspendedNotice reason={loaderData.suspendedReason} />;
+  return <AccountSettings actionData={actionData} />;
+}
+
+// 設定本体。凍結判定は親で済ませる（凍結時にフック数が変わらないようにするため）。
+function AccountSettings({ actionData }: { actionData: Route.ComponentProps["actionData"] }) {
+  const loaderData = useLoaderData<typeof loader>();
+  if (loaderData.suspended) throw new Error("unreachable: 凍結判定は親で処理済み");
+  const { user, endedSpaces, activeSpaceCount, notifyFollows, xFollowingCount } = loaderData;
   const navigation = useNavigation();
   const submit = useSubmit();
   const confirmDialog = useConfirm();
@@ -151,15 +162,15 @@ export default function Account({ actionData }: Route.ComponentProps) {
     navigation.state !== "idle" && navigation.formData?.get("intent") === "delete-account";
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-8">
+    <div className="min-h-screen bg-slate-900 text-white p-4 sm:p-8">
       <div className="max-w-3xl mx-auto space-y-8">
         {/* ヘッダー */}
-        <div className="flex items-center justify-between border-b border-slate-700 pb-5">
-          <h1 className="text-2xl font-bold inline-flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-3 border-b border-slate-700 pb-5">
+          <h1 className="text-xl sm:text-2xl font-bold inline-flex items-center gap-1.5">
             <Cog6ToothIcon className="w-5 h-5 shrink-0" aria-hidden="true" />
             アカウント管理
           </h1>
-          <Link to="/spaces" className="text-slate-400 hover:text-indigo-400 text-sm inline-flex items-center gap-1.5">
+          <Link to="/spaces" className="shrink-0 text-slate-400 hover:text-indigo-400 text-sm inline-flex items-center gap-1.5">
             <ArrowLeftIcon className="w-5 h-5 shrink-0" aria-hidden="true" />
             一覧
           </Link>
@@ -198,7 +209,7 @@ export default function Account({ actionData }: Route.ComponentProps) {
               {endedSpaces.map((s) => (
                 <li
                   key={s.id}
-                  className="flex items-center justify-between gap-3 bg-slate-800 border border-slate-700 rounded-xl p-4"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-800 border border-slate-700 rounded-xl p-4"
                 >
                   <div className="min-w-0">
                     <p className="font-semibold truncate">{s.name}</p>
@@ -217,7 +228,7 @@ export default function Account({ actionData }: Route.ComponentProps) {
                       )}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
                     <Link
                       to={`/spaces/${s.id}`}
                       className="text-xs px-3 py-1.5 rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-700 text-slate-300 transition-colors"
@@ -253,7 +264,7 @@ export default function Account({ actionData }: Route.ComponentProps) {
           </h2>
 
           {/* 𝕏 連携フォロー（件数サマリ） */}
-          <div className="bg-slate-800 border border-slate-700 rounded-xl p-4 flex items-center justify-between gap-3">
+          <div className="bg-slate-800 border border-slate-700 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="min-w-0">
               <p className="font-semibold text-sm">𝕏 でフォロー中（入室制御用に同期）</p>
               <p className="text-xs text-slate-400 mt-1">
@@ -264,7 +275,7 @@ export default function Account({ actionData }: Route.ComponentProps) {
             </div>
             <Link
               to="/spaces"
-              className="text-xs px-3 py-1.5 rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-700 text-slate-300 transition-colors shrink-0 inline-flex items-center gap-1.5"
+              className="text-xs px-3 py-1.5 rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-700 text-slate-300 transition-colors shrink-0 self-end sm:self-auto inline-flex items-center gap-1.5"
             >
               <ArrowPathIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
               更新は一覧から
@@ -274,11 +285,11 @@ export default function Account({ actionData }: Route.ComponentProps) {
           {/* ⭐ 通知フォロー（表示名・アイコンあり／解除可） */}
           <div>
             <div className="flex items-center justify-between mb-2">
-              <p className="text-sm text-slate-400 inline-flex items-center gap-1.5">
+              <p className="text-sm text-slate-400 inline-flex items-center gap-1.5 min-w-0">
                 <StarIconSolid className="w-5 h-5 shrink-0" aria-hidden="true" />
                 通知フォロー中（{notifyFollows.length}）
               </p>
-              <Link to="/following" className="text-xs text-indigo-400 hover:underline inline-flex items-center gap-1.5">
+              <Link to="/following" className="shrink-0 text-xs text-indigo-400 hover:underline inline-flex items-center gap-1.5">
                 管理ページへ
                 <ArrowRightIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
               </Link>
@@ -352,7 +363,7 @@ export default function Account({ actionData }: Route.ComponentProps) {
               {actionData && (actionData as any).error && (
                 <p className="text-sm text-rose-400">{(actionData as any).error}</p>
               )}
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="submit"
                   disabled={confirmValue.trim() !== user.username || isDeletingAccount}

@@ -2,7 +2,7 @@
 //
 // LiveKit サーバー SDK の生成を1箇所に集約する。
 //   - RoomServiceClient（参加者一覧取得・強制退出・ルーム削除）
-//   - AccessToken 発行（通常入室 / スパイ聴取専用）
+//   - AccessToken 発行（通常入室 / 管理者の確認用・聴取専用）
 // 従来は各ルートに `new RoomServiceClient(process.env...!)` が5箇所、AccessToken 生成が
 // 2箇所に散在していた。挙動は変えずにファクトリへ寄せる。
 
@@ -38,9 +38,14 @@ export function createJoinToken(args: {
 }
 
 /**
- * スパイ（管理者・不可視）聴取専用トークン。
- *   canPublish:false=発話不可 / hidden:true=他参加者に見えず入室音も出ない / canSubscribe:true=聴取可
+ * 管理者の確認用（聴取専用）トークン。
+ *   canPublish:false=発話不可 / canSubscribe:true=聴取可
  *   canPublishData:true はチャット履歴同期(REQUEST_HISTORY 送信)のためだけに付与。
+ *
+ * ⚠️ hidden は付けない（＝他の参加者から見える）。
+ *   かつては hidden:true の「不可視入室」だったが、参加者に知らせずに音声・チャットを
+ *   確認するのは通信の秘密の観点で問題があるため、必ず参加者一覧に表示され、
+ *   入室音・入退室記録・確認中バナーで全員に通知される仕様へ変更した。
  */
 export function createSpyToken(args: { roomId: string; identity: string; name: string }): Promise<string> {
   const at = new AccessToken(process.env.LIVEKIT_API_KEY!, process.env.LIVEKIT_API_SECRET!, {
@@ -53,7 +58,6 @@ export function createSpyToken(args: { roomId: string; identity: string; name: s
     canPublish: false,
     canPublishData: true,
     canSubscribe: true,
-    hidden: true,
   });
   return at.toJwt();
 }

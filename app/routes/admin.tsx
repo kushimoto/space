@@ -1,10 +1,10 @@
 import * as React from "react";
 import { data, redirect, useLoaderData, Link, Form, useSubmit } from "react-router";
 import crypto from "crypto";
-import { useConfirm } from "~/components/alert";
+import { useConfirm, usePrompt } from "~/components/alert";
 import {
   KeyIcon,
-  EyeSlashIcon,
+  EyeIcon,
   NoSymbolIcon,
   TrashIcon,
   PlusIcon,
@@ -14,14 +14,17 @@ import {
   ShieldExclamationIcon,
   ClockIcon,
   UsersIcon,
+  LockOpenIcon,
   SignalIcon,
   LockClosedIcon,
   DocumentMagnifyingGlassIcon,
+  EnvelopeIcon,
 } from "@heroicons/react/24/outline";
 import { getRoomService } from "~/utils/livekit.server";
 import { getSessionFromRequest, commitSession } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
 import { createRegistrationToken } from "~/utils/registration.server";
+import { suspendUser, unsuspendUser, deleteUserAccount } from "~/utils/account.server";
 import { logOperation } from "~/utils/log.server";
 import type { Route } from "./+types/admin";
 import { formatJst } from "~/utils/datetime";
@@ -44,10 +47,11 @@ export async function loader({ request }: Route.LoaderArgs) {
     return { isAdmin: false as const };
   }
 
-  const [activeSpaces, endedSpaces, tokens] = await Promise.all([
+  const [activeSpaces, endedSpaces, tokens, users] = await Promise.all([
     db.space.findMany({ where: { endedAt: null }, include: { user: true }, orderBy: { createdAt: "desc" } }),
     db.space.findMany({ where: { endedAt: { not: null } }, include: { user: true }, orderBy: { endedAt: "desc" }, take: 20 }),
     db.registrationToken.findMany({ orderBy: { createdAt: "desc" } }),
+    db.user.findMany({ orderBy: { createdAt: "desc" } }),
   ]);
 
   // 参加者数は N+1 を避け、対象スペースをまとめて groupBy で集計する。
@@ -76,6 +80,32 @@ export async function loader({ request }: Route.LoaderArgs) {
     endedAtLabel: fmt(s.endedAt),
   }));
 
+  // 👥 登録ユーザー一覧。スペース数は N+1 を避けて groupBy でまとめて集計する
+  //    （稼働中の部屋の参加者数カウントと同じ方針）。
+  const [spaceTotals, spaceActive] = await Promise.all([
+    db.space.groupBy({ by: ["userId"], _count: true }),
+    db.space.groupBy({ by: ["userId"], where: { endedAt: null }, _count: true }),
+  ]);
+  const totalByUser = new Map(spaceTotals.map((s) => [s.userId, s._count]));
+  const activeByUser = new Map(spaceActive.map((s) => [s.userId, s._count]));
+  const userView = users.map((u) => ({
+    id: u.id,
+    xId: u.xId,
+    name: u.name,
+    username: u.username,
+    profileImageUrl: u.profileImageUrl,
+    email: u.email,
+    spaceCount: totalByUser.get(u.id) ?? 0,
+    activeSpaceCount: activeByUser.get(u.id) ?? 0,
+    suspendedAtLabel: u.suspendedAt ? fmt(u.suspendedAt) : null,
+    suspendedReason: u.suspendedReason,
+    // 規約同意の記録（§3.6）。規約導入前に登録したユーザーは null になる。
+    agreedTermsVersion: u.agreedTermsVersion,
+    agreedAtLabel: u.agreedAt ? fmt(u.agreedAt) : null,
+    followingUpdatedAtLabel: u.followingUpdatedAt ? fmt(u.followingUpdatedAt) : null,
+    createdAtLabel: fmt(u.createdAt),
+  }));
+
   const now = Date.now();
   const tokenView = tokens.map((t) => ({
     id: t.id,
@@ -90,7 +120,7 @@ export async function loader({ request }: Route.LoaderArgs) {
     createdAtLabel: fmt(t.createdAt),
   }));
 
-  return { isAdmin: true as const, activeSpaces: activeView, endedSpaces: endedView, tokens: tokenView };
+  return { isAdmin: true as const, activeSpaces: activeView, endedSpaces: endedView, tokens: tokenView, users: userView };
 }
 
 export async function action({ request }: Route.ActionArgs) {
@@ -106,7 +136,7 @@ export async function action({ request }: Route.ActionArgs) {
       return data({ error: "管理者パスワードが正しくありません。" }, { status: 400 });
     }
     session.set("isAdmin", true);
-    // スパイ入室時の安定した LiveKit identity 用（他参加者からは hidden で見えない）
+    // 管理者の確認入室で使う安定した LiveKit identity 用（参加者一覧には管理者として表示される）
     session.set("adminId", crypto.randomBytes(8).toString("hex"));
     await logOperation({ request, action: "admin.login", outcome: "success" });
     return redirect("/admin", { headers: { "Set-Cookie": await commitSession(session) } });
@@ -136,6 +166,49 @@ export async function action({ request }: Route.ActionArgs) {
     const id = formData.get("tokenId") as string;
     if (id) await db.registrationToken.deleteMany({ where: { id } });
     await logOperation({ request, action: "admin.token.delete", outcome: "success", target: { type: "registrationToken", id } });
+    return data({ ok: true });
+  }
+
+  // 🚫 アカウントの凍結／解除。凍結すると開催中のスペースも強制終了される（account.server）。
+  if (intent === "suspend-user" || intent === "unsuspend-user") {
+    const userId = formData.get("userId") as string;
+    const target = await db.user.findUnique({ where: { id: userId }, select: { id: true, username: true } });
+    if (!target) return data({ error: "対象のユーザーが見つかりません。" }, { status: 404 });
+
+    if (intent === "suspend-user") {
+      const reason = (formData.get("reason") as string) ?? null;
+      const { endedSpaceIds } = await suspendUser(target.id, reason);
+      await logOperation({
+        request,
+        action: "admin.user.suspend",
+        outcome: "success",
+        target: { type: "user", id: target.id, name: target.username },
+        detail: { reason: reason?.trim() || null, endedSpaces: endedSpaceIds.length },
+      });
+    } else {
+      await unsuspendUser(target.id);
+      await logOperation({
+        request,
+        action: "admin.user.unsuspend",
+        outcome: "success",
+        target: { type: "user", id: target.id, name: target.username },
+      });
+    }
+    return data({ ok: true });
+  }
+
+  // 🗑️ アカウント削除（不可逆）。スペース・フォロー・購読情報ごと消える。
+  if (intent === "delete-user") {
+    const userId = formData.get("userId") as string;
+    const target = await db.user.findUnique({ where: { id: userId }, select: { id: true, xId: true, username: true } });
+    if (!target) return data({ error: "対象のユーザーが見つかりません。" }, { status: 404 });
+    await deleteUserAccount(target);
+    await logOperation({
+      request,
+      action: "admin.user.delete",
+      outcome: "success",
+      target: { type: "user", id: target.id, name: target.username },
+    });
     return data({ ok: true });
   }
 
@@ -177,7 +250,7 @@ export default function Admin({ actionData }: Route.ComponentProps) {
 function AdminLogin({ error }: { error?: string }) {
   return (
     <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-slate-800 border border-slate-700 p-8 rounded-xl shadow-2xl space-y-6">
+      <div className="max-w-md w-full bg-slate-800 border border-slate-700 p-6 sm:p-8 rounded-xl shadow-2xl space-y-6">
         <div className="text-center space-y-2">
           <ShieldExclamationIcon className="w-9 h-9 mx-auto text-indigo-400" aria-hidden="true" />
           <h1 className="text-xl font-bold text-slate-100">サーバー管理者ログイン</h1>
@@ -212,25 +285,46 @@ function AdminLogin({ error }: { error?: string }) {
 
 type LoaderOk = Extract<Awaited<ReturnType<typeof loader>>, { isAdmin: true }>;
 
-function AdminDashboard({ activeSpaces, endedSpaces, tokens }: LoaderOk) {
+function AdminDashboard({ activeSpaces, endedSpaces, tokens, users }: LoaderOk) {
   const submit = useSubmit();
   const confirmDialog = useConfirm();
+  const promptDialog = usePrompt();
   // 確認モーダル(非同期)で承諾されたときだけフォームを送信するための onSubmit ハンドラを生成する。
   const confirmSubmit = (message: string, opts?: { title?: string; confirmLabel?: string }) => async (e: React.SyntheticEvent<HTMLFormElement>) => {
     e.preventDefault();
     const form = e.currentTarget;
     if (await confirmDialog(message, { variant: "error", ...opts })) submit(form);
   };
+  // 凍結は理由（任意）を入力させてから送信する。理由は hidden の reason へ書き込む。
+  const promptSuspend = (username: string) => async (e: React.SyntheticEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const reason = await promptDialog(
+      `@${username} を凍結しますか？\n\n開催中のスペースは強制終了され、ログイン後もスペースの作成・入室ができなくなります。凍結はいつでも解除できます。`,
+      { title: "アカウントの凍結", variant: "warning", confirmLabel: "凍結する", placeholder: "理由（任意・管理画面に表示されます）" }
+    );
+    if (reason === null) return; // キャンセル
+    const field = form.elements.namedItem("reason") as HTMLInputElement | null;
+    if (field) field.value = reason;
+    submit(form);
+  };
   return (
-    <div className="min-h-screen bg-slate-900 text-white p-6 sm:p-8">
+    <div className="min-h-screen bg-slate-900 text-white p-4 sm:p-8">
       <div className="max-w-4xl mx-auto space-y-8">
         {/* ヘッダー */}
-        <div className="flex items-center justify-between border-b border-slate-700 pb-5">
-          <h1 className="text-2xl font-bold inline-flex items-center gap-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-700 pb-5">
+          <h1 className="text-xl sm:text-2xl font-bold inline-flex items-center gap-2">
             <ShieldExclamationIcon className="w-6 h-6 shrink-0 text-indigo-400" aria-hidden="true" />
             管理者ダッシュボード
           </h1>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/admin/smtp"
+              className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+            >
+              <EnvelopeIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+              SMTP設定
+            </Link>
             <Link
               to="/admin/logs"
               className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
@@ -270,13 +364,13 @@ function AdminDashboard({ activeSpaces, endedSpaces, tokens }: LoaderOk) {
                       <ClockIcon className="w-3.5 h-3.5 inline align-[-2px]" aria-hidden="true" /> {s.createdAtLabel}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <Link
                       to={`/spaces/${s.id}?spy=1`}
                       className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full border border-indigo-700 bg-indigo-900/40 hover:bg-indigo-900/70 text-indigo-200 transition-colors"
                     >
-                      <EyeSlashIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      こっそり侵入
+                      <EyeIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      確認入室
                     </Link>
                     <Form method="post" onSubmit={confirmSubmit(`「${s.name}」を強制終了しますか？`, { title: "スペースの強制終了", confirmLabel: "強制終了する" })}>
                       <input type="hidden" name="intent" value="close-room" />
@@ -287,6 +381,130 @@ function AdminDashboard({ activeSpaces, endedSpaces, tokens }: LoaderOk) {
                       >
                         <NoSymbolIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
                         強制終了
+                      </button>
+                    </Form>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        {/* 👥 登録ユーザー一覧 */}
+        <section className="space-y-4">
+          <h2 className="text-lg font-semibold text-slate-300 inline-flex items-center gap-2">
+            <UsersIcon className="w-5 h-5 shrink-0 text-sky-400" aria-hidden="true" />
+            登録ユーザー（{users.length}）
+          </h2>
+          {users.length === 0 ? (
+            <p className="text-slate-500 text-sm">登録済みのユーザーはいません。</p>
+          ) : (
+            <ul className="space-y-2">
+              {users.map((u) => (
+                <li
+                  key={u.id}
+                  className="bg-slate-800 border border-slate-700 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <img src={u.profileImageUrl || "/default-avatar.svg"} className="w-10 h-10 rounded-full shrink-0" alt="" />
+                    <div className="min-w-0">
+                      <p className="font-semibold truncate">
+                        {u.name}
+                        <span className="ml-2 text-xs font-normal text-slate-400">@{u.username}</span>
+                        {u.suspendedAtLabel && (
+                          <span className="ml-2 inline-flex items-center gap-1 align-[1px] text-[10px] font-bold px-2 py-0.5 rounded-full border border-rose-700 bg-rose-900/50 text-rose-300">
+                            <NoSymbolIcon className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            凍結中
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5 wrap-break-word">
+                        {u.email ? (
+                          <span className="inline-flex items-center gap-1">
+                            <EnvelopeIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            {u.email}
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">メール登録なし（トークン登録）</span>
+                        )}
+                        <span className="mx-2 text-slate-600">·</span>
+                        X:{u.xId}
+                      </p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        <ClockIcon className="w-3.5 h-3.5 inline align-[-2px]" aria-hidden="true" /> 登録: {u.createdAtLabel}
+                        <span className="mx-2 text-slate-600">·</span>
+                        スペース {u.spaceCount} 件{u.activeSpaceCount > 0 && <span className="text-emerald-400 font-bold">（開催中 {u.activeSpaceCount}）</span>}
+                        <span className="mx-2 text-slate-600">·</span>
+                        𝕏同期: {u.followingUpdatedAtLabel ?? "未同期"}
+                      </p>
+                      <p className="text-[11px] mt-1">
+                        {u.agreedTermsVersion ? (
+                          <span className="text-emerald-400">規約同意: {u.agreedTermsVersion}（{u.agreedAtLabel}）</span>
+                        ) : (
+                          <span className="text-amber-400" title="規約の導入前に登録されたユーザーです">規約同意の記録なし</span>
+                        )}
+                      </p>
+                      {u.suspendedAtLabel && (
+                        <p className="text-[11px] text-rose-300 mt-1 wrap-break-word">
+                          凍結: {u.suspendedAtLabel}
+                          {u.suspendedReason && <span className="text-rose-400/80">（理由: {u.suspendedReason}）</span>}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-auto">
+                    {/* 監査ログの絞り込みへ。/admin/logs はアカウント（username/xId/userId）で横断検索できる（§6.8）。 */}
+                    <Link
+                      to={`/admin/logs?account=${encodeURIComponent(u.username)}`}
+                      className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full border border-slate-700 bg-slate-900 hover:bg-slate-700 text-slate-300 transition-colors"
+                    >
+                      <DocumentMagnifyingGlassIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      ログ
+                    </Link>
+
+                    {u.suspendedAtLabel ? (
+                      <Form method="post" onSubmit={confirmSubmit(`@${u.username} の凍結を解除しますか？`, { title: "凍結の解除", confirmLabel: "解除する" })}>
+                        <input type="hidden" name="intent" value="unsuspend-user" />
+                        <input type="hidden" name="userId" value={u.id} />
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full border border-emerald-800 bg-emerald-900/40 hover:bg-emerald-900/70 text-emerald-300 transition-colors"
+                        >
+                          <LockOpenIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          凍結解除
+                        </button>
+                      </Form>
+                    ) : (
+                      <Form method="post" onSubmit={promptSuspend(u.username)}>
+                        <input type="hidden" name="intent" value="suspend-user" />
+                        <input type="hidden" name="userId" value={u.id} />
+                        {/* 理由はモーダルで入力し、hidden へ書き込んでから送信する */}
+                        <input type="hidden" name="reason" value="" />
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full border border-amber-800 bg-amber-900/40 hover:bg-amber-900/70 text-amber-300 transition-colors"
+                        >
+                          <NoSymbolIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          凍結
+                        </button>
+                      </Form>
+                    )}
+
+                    <Form
+                      method="post"
+                      onSubmit={confirmSubmit(
+                        `@${u.username} のアカウントを完全に削除しますか？\n\nこのユーザーのスペース（${u.spaceCount} 件）、通知フォロー、プッシュ通知の購読情報もすべて削除されます。この操作は取り消せません。`,
+                        { title: "アカウントの削除", confirmLabel: "完全に削除する" }
+                      )}
+                    >
+                      <input type="hidden" name="intent" value="delete-user" />
+                      <input type="hidden" name="userId" value={u.id} />
+                      <button
+                        type="submit"
+                        className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full border border-rose-800 bg-rose-900/40 hover:bg-rose-900/70 text-rose-300 transition-colors"
+                      >
+                        <TrashIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        削除
                       </button>
                     </Form>
                   </div>
@@ -334,7 +552,7 @@ function AdminDashboard({ activeSpaces, endedSpaces, tokens }: LoaderOk) {
             <ul className="space-y-2">
               {tokens.map((t) => (
                 <li key={t.id} className="bg-slate-800 border border-slate-700 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0 flex items-center gap-3">
+                  <div className="min-w-0 flex items-start sm:items-center gap-3">
                     <TokenStatusBadge status={t.status} />
                     <div className="min-w-0">
                       <code className="font-mono text-sm text-slate-100 tracking-wider break-all">{t.token}</code>

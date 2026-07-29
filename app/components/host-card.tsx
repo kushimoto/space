@@ -16,7 +16,7 @@ export type NotifyFollowItem = {
 
 export function NotifyFollowCard({ follow, unfollowIntent }: { follow: NotifyFollowItem; unfollowIntent: string }) {
   return (
-    <li className="flex items-center justify-between bg-slate-800 border border-slate-700 rounded-xl p-3">
+    <li className="flex items-center justify-between gap-3 bg-slate-800 border border-slate-700 rounded-xl p-3">
       <div className="flex items-center gap-3 min-w-0">
         <img
           src={follow.hostProfileImageUrl || "/default-avatar.svg"}

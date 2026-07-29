@@ -13,8 +13,13 @@ RUN npm ci
 # Prisma クライアントを生成（generated/prisma）。DB接続はしないが prisma.config.ts が
 # env("DATABASE_URL") を読み込み時に検証するため、この1コマンド限りのダミー値を渡す（ランタイムには影響しない）。
 RUN DATABASE_URL="postgresql://build:build@localhost:5432/build?schema=public" node_modules/.bin/prisma generate
-# アプリをビルド
-RUN node_modules/.bin/react-router build
+# アプリをビルド。
+# react-router build は内部で NODE_ENV=production を立てるため、vite.config.ts が
+# import する session-config.server.js の fail-fast（本番で SESSION_SECRET 必須）が
+# ビルド時に発火する。SESSION_SECRET は Cookie 署名・暗号鍵の“実行時”専用値で
+# ビルド出力には入らない（.server モジュール）ため、prisma generate の DATABASE_URL と
+# 同じくこの1コマンド限りのダミーを渡す（ランタイムには影響しない。実値は実行時に注入）。
+RUN SESSION_SECRET="build-time-dummy-not-used-at-runtime" node_modules/.bin/react-router build
 # ビルド専用の devDependencies を削ぎ落とす。
 # prisma / @prisma/config / dotenv は dependencies なので残り、起動時マイグレーションに使える。
 RUN npm prune --omit=dev

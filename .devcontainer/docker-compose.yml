@@ -64,6 +64,16 @@ services:
     networks:
       - spacenet
 
+  # 4. メール確認用の開発SMTP（Mailpit）。実SMTPエンドポイントなので nodemailer 経路を実地検証できる。
+  #    SMTP=1025（アプリから host=mailpit / port=1025 / 無認証で接続）、Web UI=8025（受信メール閲覧）。
+  #    ※本番では使わない（本番SMTPは /admin/smtp で設定する）。
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"        # Web UI（受信箱の閲覧・リンク確認）
+    networks:
+      - spacenet
+
 networks:
   # 既存の稼働中ネットワークと定義を一致させる（食い違うと compose が作り直そうとして
   # app/database が接続中のため削除に失敗する）。静的IPは使わないが subnet 定義は残す。

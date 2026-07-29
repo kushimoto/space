@@ -1,6 +1,7 @@
 // app/routes/spaces.index.tsx
 import { useLoaderData } from "react-router";
 import { SpeakerWaveIcon, RocketLaunchIcon, ArrowRightEndOnRectangleIcon } from "@heroicons/react/24/outline";
+import { LegalFooter } from "~/components/legal-document";
 import type { Route } from "./+types/spaces.index";
 import { db } from "~/utils/db.server";
 import { getSessionFromRequest } from "~/utils/session.server";
@@ -26,7 +27,7 @@ export default function SpacesIndex() {
   const { isAuthenticated, mySpaceUrl } = useLoaderData<typeof loader>();
 
   return (
-    <div className="flex flex-col h-screen bg-slate-900 text-white p-8 items-center justify-center space-y-6">
+    <div className="flex flex-col min-h-[100dvh] bg-slate-900 text-white p-6 sm:p-8 items-center justify-center space-y-6">
       <h1 className="text-3xl font-bold inline-flex items-center gap-1.5"><SpeakerWaveIcon className="w-5 h-5 shrink-0" aria-hidden="true" />Spaces</h1>
       
       {isAuthenticated && mySpaceUrl ? (
@@ -55,6 +56,9 @@ export default function SpacesIndex() {
           </p>
         </div>
       )}
+
+      {/* ゲストは「利用をもって同意」となるため、入口に規約への導線を置く */}
+      <LegalFooter className="pt-4" />
     </div>
   );
 }

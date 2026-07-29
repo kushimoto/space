@@ -18,7 +18,17 @@ model User {
   username          String       @unique // Xのスクリーンネーム（@以降）
   name              String
   profileImageUrl   String
+  // メール確認による自己登録で確定したメールアドレス（トークン登録のホストは null）。
+  email             String?      @unique
   followingUpdatedAt DateTime?   // フォローリストの最終同期日時
+  // 📜 ホスト登録時に同意した利用規約・プライバシーポリシーの版（app/content/legal.ts の LEGAL_VERSION）と同意日時。
+  //   「いつ・どの版に同意したか」を後から立証するための記録。既存ユーザーは null（規約導入前の登録）。
+  agreedTermsVersion String?
+  agreedAt          DateTime?
+  // 🚫 凍結（管理者が /admin から設定）。非null = 凍結中。
+  //   凍結中はスペースの作成・入室・アカウント管理ができない（監査ログと履歴は残す）。
+  suspendedAt       DateTime?
+  suspendedReason   String?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -59,6 +69,13 @@ model Space {
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   // 終了時刻。null = 開催中、値あり = 終了済み（URLではステータス画面を表示）。
   endedAt   DateTime?
+  // 🎵 BGM の再生状態。null = 停止中、値あり = その時刻から再生中。
+  //   再生位置は保存しない：各クライアントが (現在時刻 - bgmStartedAt) をループ長で
+  //   割った余りから同じ位置を再現する（部屋の作成時に now が入り、最初から自動再生）。
+  bgmStartedAt DateTime?
+  // 🎵 選択中のBGMトラック（"maiden" = 乙女の祈り | "konggyo" = コンギョ保留音風）。
+  //   bgmStartedAt とセットで意味を持つ。既定は乙女の祈り。
+  bgmTrack String @default("maiden")
   // 終了時点の合計参加人数（延べではなく、参加したユニークな人数）のスナップショット。
   totalParticipants Int @default(0)
   createdAt DateTime @default(now())
@@ -140,6 +157,47 @@ model RegistrationToken {
   createdAt DateTime  @default(now())
 
   @@index([token])
+}
+
+// 📧 メール確認による自己ホスト登録。確認リンクが別ブラウザ/別セッションで開かれても成立させるため、
+//    保留中の X プロフィール（xId/username/name/profileImageUrl）をスナップショットで保持する。
+//    RegistrationToken と同じく usedAt による単回消費。email には unique を付けない（再送・複数試行を許す。
+//    一意性は User.email 側で担保）。
+model EmailVerification {
+  id              String    @id @default(cuid())
+  token           String    @unique // 256bit の URL-safe ランダム（メールのリンクに載せる）
+  email           String    // 正規化済み（trim + lowercase）
+  xId             String
+  username        String
+  name            String
+  profileImageUrl String
+  expiresAt       DateTime  // 必須（既定 60分）
+  usedAt          DateTime? // 非nullで失効＝単回使用
+  // 📜 確認メールを要求した時点での同意記録。User の作成はリンク到達時（別ブラウザの可能性あり）に
+  //   行われるため、同意はここで預かり、User 作成時にそのまま引き継ぐ。
+  agreedTermsVersion String?
+  agreedAt        DateTime?
+  createdAt       DateTime  @default(now())
+
+  @@index([token])
+  @@index([xId]) // レート制限（同一Xアカウントの発行数）用
+  @@index([email])
+}
+
+// ⚙️ SMTP 設定（単一行。id は "singleton" 固定で upsert）。/admin/smtp で編集する。
+//    passwordEnc は AES-256-GCM 暗号文（SESSION_SECRET 由来鍵。平文では保存しない）。
+//    username/passwordEnc は nullable（開発の無認証SMTP=Mailpit に対応）。
+model SmtpConfig {
+  id          String   @id @default("singleton")
+  host        String
+  port        Int      @default(587)
+  secure      Boolean  @default(false) // false=STARTTLS(587/Gmail) / true=implicit TLS(465)
+  username    String?
+  passwordEnc String? // 暗号化済みパスワード（クライアントへは絶対に返さない）
+  fromAddress String
+  fromName    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 }
 
 // 🔔 通知フォロー：follower(視聴者) が host(主催者) の公開スペースの通知を受け取る関係。

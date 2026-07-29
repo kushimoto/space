@@ -17,11 +17,6 @@ import type { Route } from "./+types/livekit.webhook";
 
 const receiver = new WebhookReceiver(process.env.LIVEKIT_API_KEY!, process.env.LIVEKIT_API_SECRET!);
 
-// スパイ（管理者・不可視）は入退室記録・ログの対象外。
-function isSpyIdentity(identity: string | undefined): boolean {
-  return !!identity && identity.startsWith("__admin_");
-}
-
 // トークン発行時に metadata へ埋めた { profileImageUrl, username } を取り出す。
 function parseMetadata(metadata: string | undefined): { profileImageUrl: string | null; username: string | null } {
   if (!metadata) return { profileImageUrl: null, username: null };
@@ -53,8 +48,9 @@ export async function action({ request }: Route.ActionArgs) {
 
   try {
     switch (event.event) {
+      // 管理者の確認入室も除外せず記録する（参加者へ知らせるための入退室記録に載せる）。
       case "participant_joined":
-        if (spaceId && p && !isSpyIdentity(p.identity)) {
+        if (spaceId && p) {
           const meta = parseMetadata(p.metadata);
           handleJoin({
             spaceId,
@@ -67,7 +63,7 @@ export async function action({ request }: Route.ActionArgs) {
         break;
 
       case "participant_left":
-        if (spaceId && p && !isSpyIdentity(p.identity)) {
+        if (spaceId && p) {
           const meta = parseMetadata(p.metadata);
           handleLeave({
             spaceId,

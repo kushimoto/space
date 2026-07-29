@@ -107,7 +107,7 @@ export default function AdminLogs() {
               接続元IP・アカウントを横断照合できます。システム／操作／アクセスの全記録。
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <HealthBadge health={health} />
             <Link
               to="/admin"
@@ -186,8 +186,8 @@ export default function AdminLogs() {
         </Form>
 
         {/* 結果サマリ */}
-        <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <span className="min-w-0">
             {result.ok ? (
               <>該当 <strong className="text-slate-200">{total.toLocaleString()}</strong> 件（{page * pageSize + 1}–{Math.min((page + 1) * pageSize, total)} を表示）</>
             ) : (
