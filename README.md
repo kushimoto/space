@@ -84,19 +84,25 @@ git push --follow-tags       # タグの push がデプロイの引き金
 | `space.kube` | `~/.config/containers/systemd/space.kube` | Git（デプロイ時に CI が配置） |
 | `space-env.yml` | `~/containers/space/space-env.yml` | **Git 管理外**。シークレットを含む環境変数（雛形: `space-env.example.yml`） |
 
-初回セットアップ:
+初回セットアップは手元の PC から 1 コマンドで行う（`gh auth login` 済みで、サーバーへ ssh で入れること）:
 
-1. サーバーで `space-env.example.yml` を `~/containers/space/space-env.yml` にコピーして値を埋め、`chmod 600`。
-2. `loginctl enable-linger <user>`（ログアウト後もユーザーサービスを動かす）。
-3. デプロイ専用の SSH 鍵を作り、公開鍵をサーバーの `~/.ssh/authorized_keys` に追加。
-4. GitHub の Settings → Environments に `production` を作り、以下の Secrets を登録:
+```bash
+scripts/bootstrap-deploy.sh <ssh接続先>      # 例: kusshie@space.example.com や ~/.ssh/config の Host 名
+```
 
-| Secret | 内容 |
-|------|------|
-| `DEPLOY_HOST` / `DEPLOY_USER` | SSH 接続先ホストとユーザー |
-| `DEPLOY_PORT` | SSH ポート（省略時 22） |
-| `DEPLOY_SSH_KEY` | デプロイ専用の秘密鍵 |
-| `DEPLOY_KNOWN_HOSTS` | `ssh-keyscan -p <port> <host>` の出力 |
+これが行うこと（再実行して安全）:
+
+1. GitHub リポジトリを作成して `origin` に設定（既にあればそれを使う）
+2. デプロイ専用の SSH 鍵を生成し、公開鍵をサーバーの `authorized_keys` に登録
+3. サーバーで `scripts/setup-server.sh` を実行し `space-env.yml` を生成。稼働中のコンテナがあれば
+   現在の値を引き継ぎ、LiveKit のシークレットだけ新規生成する（無い値は生成）。linger も有効化
+4. GitHub の Environment `production` に Secrets（`DEPLOY_HOST` / `DEPLOY_USER` / `DEPLOY_PORT` /
+   `DEPLOY_SSH_KEY` / `DEPLOY_KNOWN_HOSTS`）を登録
+5. `main` を push し、確認のうえ最新タグを push（＝初回デプロイ）
+
+ssh 設定の接続先が GitHub から届かない場合（LAN 内 IP・ProxyJump）は `--public-host` / `--public-port` で
+公開側の接続先を指定する。値を後から変えるときはサーバーの `space-env.yml` を直接編集して
+`systemctl --user restart space.service`。
 
 ## 主要ディレクトリ
 
