@@ -25,14 +25,14 @@ export function NavigationProgress() {
   if (!visible) return null;
 
   return (
-    // 画面中央に重ねるが、操作は妨げない（pointer-events-none）。
+    // 画面全体を暗くして読み込み中を強調する。見た目だけで、操作は妨げない（pointer-events-none）。
     <div
       role="status"
       aria-label="ページを読み込み中"
-      className="fixed inset-0 z-[100] flex items-center justify-center pointer-events-none"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 pointer-events-none"
     >
       <div className="rounded-2xl bg-slate-800/90 p-4 shadow-2xl ring-1 ring-white/10">
-        <div className="h-8 w-8 rounded-full border-4 border-indigo-400 border-t-transparent animate-spin motion-reduce:animate-pulse" />
+        <div className="h-8 w-8 rounded-full border-4 border-indigo-400 border-t-transparent animate-spin" />
       </div>
     </div>
   );
