@@ -14,6 +14,19 @@
      読み込み前・未対応環境では後ろの OS 標準フォントにフォールバックする。 */
   --font-emoji: "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji",
     "Segoe UI Symbol", sans-serif;
+
+  /* ページ遷移中のバー（components/navigation-progress.tsx）。
+     幅 40% の帯が左端の外から右端の外まで流れ続ける。 */
+  --animate-nav-progress: nav-progress 1.1s ease-in-out infinite;
+
+  @keyframes nav-progress {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
 }
 
 html,

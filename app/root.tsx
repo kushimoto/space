@@ -10,6 +10,7 @@ import {
 import { useEffect } from "react";
 import type { Route } from "./+types/root";
 import { AlertProvider } from "./components/alert";
+import { NavigationProgress } from "./components/navigation-progress";
 import "./app.css";
 
 export const links: Route.LinksFunction = () => [
@@ -67,6 +68,7 @@ export default function App() {
   }, []);
   return (
     <AlertProvider>
+      <NavigationProgress />
       <Outlet />
     </AlertProvider>
   );
