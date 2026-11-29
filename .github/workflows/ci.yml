@@ -16,6 +16,12 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # ダミー値。Dockerfile と同じ理由で、設定の読み込み時の検証を通すためだけに渡す
+    # （typegen / build が vite.config.ts 経由で SESSION_SECRET を、prisma generate が DATABASE_URL を
+    #  読み込み時に検証する）。実行時には使われない。
+    env:
+      DATABASE_URL: postgresql://build:build@localhost:5432/build?schema=public
+      SESSION_SECRET: build-time-dummy-not-used-at-runtime
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,14 +29,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # 以下のダミー値は Dockerfile と同じ理由（読み込み時の検証を通すだけで、実行時には使われない）。
-      - name: Prisma generate
-        run: npx prisma generate
-        env:
-          DATABASE_URL: postgresql://build:build@localhost:5432/build?schema=public
+      - run: npx prisma generate
       - run: npm run typecheck
       - run: npm test
-      - name: Build
-        run: npm run build
-        env:
-          SESSION_SECRET: build-time-dummy-not-used-at-runtime
+      - run: npm run build
