@@ -17,3 +17,10 @@
 
 # 音源の作業ファイル
 /*.wav
+
+# AI エージェント向けの作業ファイル（リポジトリには入れない）
+/.claude/
+/.agents/
+/CLAUDE.md
+/AGENTS.md
+/refactor-instructions.md
