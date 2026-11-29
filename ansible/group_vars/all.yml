@@ -5,6 +5,10 @@ space_service: space.service
 space_app_container: space-pod-space-app
 space_health_url: http://127.0.0.1:3000/
 
+# OpenSearch の JVM ヒープ。サーバーのメモリが 1GB のため 256m に抑えている。
+# メモリを 2GB 以上に増やしたら 512m に戻すとログ検索が安定する。
+space_opensearch_heap: 256m
+
 # --- アプリの環境変数（space-env.yml の中身） ---
 # 公開ドメイン。コールバック URL や LiveKit の接続先はここから組み立てる。
 space_domain: space.kusshie.com

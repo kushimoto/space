@@ -73,7 +73,7 @@ spec:
     - name: DISABLE_SECURITY_PLUGIN
       value: "true"
     - name: OPENSEARCH_JAVA_OPTS
-      value: "-Xms512m -Xmx512m"
+      value: "-Xms{{ space_opensearch_heap }} -Xmx{{ space_opensearch_heap }}"
     image: docker.io/opensearchproject/opensearch:2.18.0
     name: space-opensearch
     securityContext:
