@@ -129,7 +129,7 @@ SECRET_KEYS=(TWITTER_CLIENT_ID TWITTER_CLIENT_SECRET TWITTER_BEARER_TOKEN LIVEKI
              SESSION_SECRET SERVER_ADMIN_PASSWORD VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY)
 
 say "アプリのシークレットを GitHub に登録"
-registered="$(gh secret list --env production --repo "$REPO" --json name -q '.[].name')"
+registered="$(gh api "repos/$REPO/environments/production/secrets" --paginate -q '.secrets[].name')"
 current="$(ssh -T "$TARGET" "podman inspect space-pod-space-app --format '{{range .Config.Env}}{{println .}}{{end}}'" 2>/dev/null || true)"
 [ -n "$current" ] || echo "  稼働中のコンテナ space-pod-space-app が見つかりません。新規サーバーとして値を用意します。"
 current_value() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' <<<"$current"; }
