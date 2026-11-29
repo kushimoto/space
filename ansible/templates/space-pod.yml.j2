@@ -16,6 +16,8 @@ metadata:
     app: space-pod
   name: space-pod
 spec:
+  # OpenSearch は UID 1000 で動くが、rootless ではホスト側のデータディレクトリはコンテナ内の root の
+  # 所有になる。起動前に所有者を合わせる（データボリュームをマウントしていないと空振りする）。
   initContainers:
   - name: opensearch-chown
     image: docker.io/opensearchproject/opensearch:2.18.0
@@ -24,6 +26,9 @@ spec:
       runAsUser: 0
       seLinuxOptions:
         type: spc_t
+    volumeMounts:
+    - mountPath: /usr/share/opensearch/data
+      name: home-kusshie-space-data-opensearch-host-0
   containers:
   - args:
     - postgres
