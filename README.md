@@ -110,7 +110,8 @@ git push --follow-tags       # タグの push がデプロイの引き金
 
 ### 初回セットアップ
 
-手元の PC から 1 コマンドで行う（`gh auth login` 済み・`ansible` 導入済みで、サーバーへ ssh で入れること）:
+手元の PC から 1 コマンドで行う（`gh auth login` 済みで、サーバーへ ssh で入れること。
+`ansible-core` 2.16 以上が必要だが、無ければ `uv` で一時的に取得する）:
 
 ```bash
 scripts/bootstrap-deploy.sh <ssh接続先>      # 例: kusshie@space.example.com や ~/.ssh/config の Host 名

@@ -18,7 +18,8 @@
 #     5. アプリのシークレット（X のトークンなど）を、現在の本番の値から GitHub の Secrets に登録
 #     6. main を push。確認のうえ最新タグを push（＝デプロイ開始）
 #
-#   必要なもの: gh（`gh auth login` 済み）、ansible、サーバーへ ssh で入れること（サーバー側は python3 が必要）。
+#   必要なもの: gh（`gh auth login` 済み）、ansible-core 2.16 以上（無ければ uv で代用）、
+#               サーバーへ ssh で入れること（サーバー側は python3 が必要）。
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -31,18 +32,32 @@ while [ $# -gt 0 ]; do
     --private) VISIBILITY="--private"; shift ;;
     --release) RELEASE=1; shift ;;
     --force-secrets) FORCE_SECRETS=1; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     -*) echo "不明なオプション: $1" >&2; exit 2 ;;
     *) TARGET="$1"; shift ;;
   esac
 done
-[ -n "$TARGET" ] || { sed -n '2,22p' "$0"; exit 2; }
+[ -n "$TARGET" ] || { sed -n '2,23p' "$0"; exit 2; }
 
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 die() { echo "エラー: $*" >&2; exit 1; }
 
 command -v gh >/dev/null || die "gh CLI が必要です: https://cli.github.com/ （インストール後 gh auth login）"
-command -v ansible-playbook >/dev/null || die "ansible が必要です（例: sudo apt install ansible / pipx install ansible-core）。"
+# 新しめの OS（Python 3.12 以降）のサーバーは ansible-core 2.16 未満では操作できない。
+# 手元の ansible が古い／無い場合は、uv があれば一時的に新しい ansible-core を使う。
+ansible_ok() {
+  command -v ansible-playbook >/dev/null || return 1
+  local v; v="$(ansible-playbook --version | sed -nE '1s/.*[^0-9]([0-9]+)\.([0-9]+)\.[0-9]+.*/\1 \2/p')"
+  set -- $v
+  [ "${1:-0}" -gt 2 ] || { [ "${1:-0}" -eq 2 ] && [ "${2:-0}" -ge 16 ]; }
+}
+if ansible_ok; then
+  ANSIBLE_PLAYBOOK=(ansible-playbook)
+elif command -v uvx >/dev/null; then
+  ANSIBLE_PLAYBOOK=(uvx --quiet --from ansible-core ansible-playbook)
+else
+  die "ansible-core 2.16 以上が必要です（例: pipx install ansible-core、または uv を入れておく）。"
+fi
 gh auth status >/dev/null 2>&1 || die "gh auth login を先に実行してください。"
 [ -z "$(git status --porcelain)" ] || die "未コミットの変更があります。コミットしてから実行してください。"
 
@@ -83,7 +98,7 @@ ssh-keygen -q -t ed25519 -N "" -C "$COMMENT" -f "$WORK/id_deploy"
 # --- 3. サーバー側セットアップ（Ansible） ---
 say "サーバーをセットアップ（Podman 導入・linger・デプロイ鍵の登録）"
 # 接続先が user@host 形式でも ~/.ssh/config の Host 名でも通るよう、ホスト部とユーザーを分けて渡す。
-ansible-playbook -i "${TARGET#*@}," -u "$SSH_USER" ansible/setup.yml \
+"${ANSIBLE_PLAYBOOK[@]}" -i "${TARGET#*@}," -u "$SSH_USER" ansible/setup.yml \
   -e "{\"deploy_pubkey\": \"$(cat "$WORK/id_deploy.pub")\"}"
 
 # --- 4. GitHub 側の Secrets ---
