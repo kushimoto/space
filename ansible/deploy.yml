@@ -107,6 +107,20 @@
         dest: "{{ space_quadlet_dir }}/space.kube"
         mode: "0644"
 
+    # 新規サーバーや、イメージの版を上げた直後は PostgreSQL / OpenSearch / LiveKit のイメージが手元に無い。
+    # 起動時に取得させると systemd の起動制限時間を超えて打ち切られるので、先に取得しておく。
+    - name: Pod が使うイメージを事前に取得
+      ansible.builtin.shell: |
+        set -eu
+        for image in $(sed -nE 's/^[[:space:]]*image:[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p' {{ space_dir }}/space-pod.yml | sort -u); do
+          if ! podman image exists "$image"; then
+            echo "pull $image"
+            podman pull -q "$image"
+          fi
+        done
+      register: prepull
+      changed_when: "'pull ' in prepull.stdout"
+
     - name: Pod を再起動して起動確認
       tags: restart
       environment:

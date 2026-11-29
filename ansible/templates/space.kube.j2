@@ -10,6 +10,8 @@ Network=pasta
 
 [Service]
 Restart=always
+# 既定の 90 秒では、イメージの取得や初回の DB 初期化が重なると起動途中で打ち切られる。
+TimeoutStartSec=900
 
 [Install]
 WantedBy=network-online.target
