@@ -11,3 +11,9 @@
 
 # 配布用アーカイブ（巨大バイナリ。リポジトリに含めない）
 /space.tar.gz
+
+# 本番の環境変数（シークレット）。雛形は space-env.example.yml
+/space-env.yml
+
+# 音源の作業ファイル
+/*.wav

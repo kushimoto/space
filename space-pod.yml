@@ -1,0 +1,98 @@
+# 本番 Pod 定義（rootless Podman + Quadlet の space.kube から読み込む）。
+# シークレットはこのファイルに書かない。サーバー上の space-env.yml に置く（README「デプロイ」参照）。
+#
+# Created with podman-5.6.0
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    bind-mount-options: /home/kusshie/containers/space/data/db:Z
+    io.kubernetes.cri-o.SandboxID/space-app: 251335a107be053004f494fb141bf9d1a0b83471e187de9f4f0be3738f98fc3b
+    io.kubernetes.cri-o.SandboxID/space-db: 251335a107be053004f494fb141bf9d1a0b83471e187de9f4f0be3738f98fc3b
+    io.kubernetes.cri-o.SandboxID/space-livekit: 251335a107be053004f494fb141bf9d1a0b83471e187de9f4f0be3738f98fc3b
+  creationTimestamp: "2026-07-12T08:08:34Z"
+  labels:
+    app: space-pod
+  name: space-pod
+spec:
+  initContainers:
+  - name: opensearch-chown
+    image: docker.io/opensearchproject/opensearch:2.18.0
+    command: ["chown", "-R", "1000:1000", "/usr/share/opensearch/data"]
+    securityContext:
+      runAsUser: 0
+      seLinuxOptions:
+        type: spc_t
+  containers:
+  - args:
+    - postgres
+    env:
+    - name: POSTGRES_USER
+      value: space
+    - name: POSTRES_DB
+      value: space
+    - name: POSTGRES_PASSWORD
+      value: space
+    image: docker.io/library/postgres:17.6
+    name: space-db
+    securityContext:
+      seLinuxOptions:
+        type: spc_t
+    ports:
+    - containerPort: 3000
+      hostPort: 3000
+    - containerPort: 7880
+      hostPort: 7880
+    volumeMounts:
+    - mountPath: /var/lib/postgresql/data
+      name: home-kusshie-space-data-db-host-0
+  - env:
+    # "<APIキー名>: <シークレット>" 形式。実値はサーバー上の space-env.yml（Git 管理外）に置く。
+    - name: LIVEKIT_KEYS
+      valueFrom:
+        configMapKeyRef:
+          name: space-env
+          key: LIVEKIT_KEYS
+    - name: LIVEKIT_CONFIG
+      value: |
+        webhook:
+          api_key: spacekey
+          urls:
+            - http://127.0.0.1:3000/livekit/webhook
+    image: docker.io/livekit/livekit-server:latest
+    name: space-livekit
+  - env:
+    - name: discovery.type
+      value: single-node
+    - name: DISABLE_SECURITY_PLUGIN
+      value: "true"
+    - name: OPENSEARCH_JAVA_OPTS
+      value: "-Xms512m -Xmx512m"
+    image: docker.io/opensearchproject/opensearch:2.18.0
+    name: space-opensearch
+    securityContext:
+      runAsUser: 1000
+      runAsGroup: 1000
+      seLinuxOptions:
+        type: spc_t
+    volumeMounts:
+    - mountPath: /usr/share/opensearch/data
+      name: home-kusshie-space-data-opensearch-host-0
+  # アプリ本体。環境変数（シークレット含む）はすべてサーバー上の space-env.yml
+  # （kind: ConfigMap / name: space-env。Git 管理外）から注入する。雛形は space-env.example.yml。
+  # image の __SPACE_IMAGE__ はデプロイ時に CI が ghcr.io/<owner>/<repo>:<version> へ置換する。
+  - envFrom:
+    - configMapRef:
+        name: space-env
+    image: __SPACE_IMAGE__
+    name: space-app
+    securityContext: {}
+  volumes:
+  - hostPath:
+      path: /home/kusshie/containers/space/data/db
+      type: Directory
+    name: home-kusshie-space-data-db-host-0
+  - hostPath:
+      path: /home/kusshie/containers/space/data/opensearch
+      type: DirectoryOrCreate
+    name: home-kusshie-space-data-opensearch-host-0

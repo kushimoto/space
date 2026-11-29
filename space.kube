@@ -1,0 +1,14 @@
+[Unit]
+Description=Space Pod
+
+[Kube]
+Yaml=/home/kusshie/containers/space/space-pod.yml
+# シークレットを含む環境変数（Git 管理外。雛形は space-env.example.yml）
+ConfigMap=/home/kusshie/containers/space/space-env.yml
+Network=pasta
+
+[Service]
+Restart=always
+
+[Install]
+WantedBy=network-online.target
