@@ -1,5 +1,5 @@
-# 本番の環境変数（シークレット含む）。ansible/setup.yml が生成。Git に入れないこと。
-# 変更後は systemctl --user restart {{ space_service }} で反映。
+# 本番の環境変数（シークレット含む）。ansible/deploy.yml がデプロイのたびに作り直す（手で編集しない）。
+# シークレットは GitHub の Environment "production"、それ以外は ansible/group_vars/all.yml で変更する。
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -8,19 +8,21 @@
 #     --repo <owner/name>    作成する GitHub リポジトリ（既定: <ログイン中のユーザー>/<ディレクトリ名>）
 #     --private              リポジトリを Private で作る（既定: Public）
 #     --release              確認なしで最新タグも push する（＝そのまま初回デプロイ）
+#     --force-secrets        登録済みのアプリのシークレットも、現在の本番の値で登録し直す
 #
 #   やること（どれも再実行して安全）:
 #     1. GitHub リポジトリを作成し origin に設定（既に origin があればそれを使う）
 #     2. デプロイ専用の SSH 鍵を生成
-#     3. ansible/setup.yml でサーバーをセットアップ（space-env.yml の生成・linger 有効化・デプロイ鍵の登録）
-#     4. GitHub の Environment "production" に DEPLOY_* の Secrets を登録
-#     5. main を push。確認のうえ最新タグを push（＝デプロイ開始）
+#     3. ansible/setup.yml でサーバーをセットアップ（linger 有効化・デプロイ鍵の登録）
+#     4. GitHub の Environment "production" に接続用の Secrets（DEPLOY_*）を登録
+#     5. アプリのシークレット（X のトークンなど）を、現在の本番の値から GitHub の Secrets に登録
+#     6. main を push。確認のうえ最新タグを push（＝デプロイ開始）
 #
 #   必要なもの: gh（`gh auth login` 済み）、ansible、サーバーへ ssh で入れること（サーバー側は python3 が必要）。
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-TARGET="" PUBLIC_HOST="" PUBLIC_PORT="" REPO="" VISIBILITY="--public" RELEASE=0
+TARGET="" PUBLIC_HOST="" PUBLIC_PORT="" REPO="" VISIBILITY="--public" RELEASE=0 FORCE_SECRETS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --public-host) PUBLIC_HOST="$2"; shift 2 ;;
@@ -28,12 +30,13 @@ while [ $# -gt 0 ]; do
     --repo) REPO="$2"; shift 2 ;;
     --private) VISIBILITY="--private"; shift ;;
     --release) RELEASE=1; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --force-secrets) FORCE_SECRETS=1; shift ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     -*) echo "不明なオプション: $1" >&2; exit 2 ;;
     *) TARGET="$1"; shift ;;
   esac
 done
-[ -n "$TARGET" ] || { sed -n '2,20p' "$0"; exit 2; }
+[ -n "$TARGET" ] || { sed -n '2,22p' "$0"; exit 2; }
 
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 die() { echo "エラー: $*" >&2; exit 1; }
@@ -79,7 +82,7 @@ COMMENT="space-deploy@github-actions"
 ssh-keygen -q -t ed25519 -N "" -C "$COMMENT" -f "$WORK/id_deploy"
 
 # --- 3. サーバー側セットアップ（Ansible） ---
-say "サーバーをセットアップ（space-env.yml の生成・linger・デプロイ鍵の登録）"
+say "サーバーをセットアップ（linger・デプロイ鍵の登録）"
 # 接続先が user@host 形式でも ~/.ssh/config の Host 名でも通るよう、ホスト部とユーザーを分けて渡す。
 ansible-playbook -i "${TARGET#*@}," -u "$SSH_USER" ansible/setup.yml \
   -e "{\"deploy_pubkey\": \"$(cat "$WORK/id_deploy.pub")\"}"
@@ -91,7 +94,7 @@ ssh-keyscan -T 10 -p "$PORT" "$HOST" > "$WORK/known_hosts" 2>/dev/null
 # 生成した鍵で、公開側の経路から実際に入れることを確かめる。
 ssh -i "$WORK/id_deploy" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
     -o UserKnownHostsFile="$WORK/known_hosts" -o StrictHostKeyChecking=yes -F /dev/null \
-    -p "$PORT" "$SSH_USER@$HOST" 'test -f ~/containers/space/space-env.yml' \
+    -p "$PORT" "$SSH_USER@$HOST" 'test -d ~/containers/space' \
   || die "デプロイ鍵で $SSH_USER@$HOST:$PORT に接続できませんでした。"
 
 say "Environment 'production' に Secrets を登録 ($REPO)"
@@ -102,7 +105,59 @@ gh secret set DEPLOY_PORT --env production --repo "$REPO" --body "$PORT"
 gh secret set DEPLOY_SSH_KEY --env production --repo "$REPO" < "$WORK/id_deploy"
 gh secret set DEPLOY_KNOWN_HOSTS --env production --repo "$REPO" < "$WORK/known_hosts"
 
-# --- 5. push ---
+# --- 5. アプリのシークレット ---
+# 現在の本番の値を稼働中のコンテナから読み取り、GitHub の Secrets に登録する（値は画面に出さない）。
+#   - 登録済みのものは触らない（--force-secrets で登録し直す）
+#   - LIVEKIT_API_SECRET は引き継がず新規生成する（旧値は開発用の値と同じで、リポジトリに載っているため）
+#   - コンテナに無い値は生成する。X のトークンだけは生成できないので入力を求める
+# 一覧は ansible/group_vars/all.yml の space_env_secret_keys と合わせること。
+SECRET_KEYS=(TWITTER_CLIENT_ID TWITTER_CLIENT_SECRET TWITTER_BEARER_TOKEN LIVEKIT_API_SECRET
+             SESSION_SECRET SERVER_ADMIN_PASSWORD VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY)
+
+say "アプリのシークレットを GitHub に登録"
+registered="$(gh secret list --env production --repo "$REPO" --json name -q '.[].name')"
+current="$(ssh "$TARGET" "podman inspect space-pod-space-app --format '{{range .Config.Env}}{{println .}}{{end}}'" 2>/dev/null || true)"
+[ -n "$current" ] || echo "  稼働中のコンテナ space-pod-space-app が見つかりません。新規サーバーとして値を用意します。"
+current_value() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' <<<"$current"; }
+b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
+
+# VAPID 鍵は公開鍵と秘密鍵の組なので、どちらかが無ければ両方を作る。
+NEW_VAPID_PUBLIC="" NEW_VAPID_PRIVATE=""
+if [ -z "$(current_value VAPID_PUBLIC_KEY)" ] || [ -z "$(current_value VAPID_PRIVATE_KEY)" ]; then
+  openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/vapid.pem" 2>/dev/null
+  NEW_VAPID_PUBLIC="$(openssl ec -in "$WORK/vapid.pem" -pubout -outform DER 2>/dev/null | tail -c 65 | b64url)"
+  NEW_VAPID_PRIVATE="$(openssl ec -in "$WORK/vapid.pem" -outform DER 2>/dev/null | tail -c +8 | head -c 32 | b64url)"
+fi
+
+for key in "${SECRET_KEYS[@]}"; do
+  if [ "$FORCE_SECRETS" -eq 0 ] && grep -qx "$key" <<<"$registered"; then
+    echo "  $key: 登録済み（そのまま）"
+    continue
+  fi
+  val="$(current_value "$key")" how="現在の本番の値を引き継ぎ"
+  case "$key" in
+    LIVEKIT_API_SECRET) val="$(openssl rand -hex 32)" how="新規生成" ;;
+    VAPID_PUBLIC_KEY)   [ -z "$NEW_VAPID_PUBLIC" ] || { val="$NEW_VAPID_PUBLIC"; how="新規生成"; } ;;
+    VAPID_PRIVATE_KEY)  [ -z "$NEW_VAPID_PRIVATE" ] || { val="$NEW_VAPID_PRIVATE"; how="新規生成"; } ;;
+  esac
+  if [ -z "$val" ]; then
+    case "$key" in
+      SESSION_SECRET) val="$(openssl rand -hex 32)" how="新規生成" ;;
+      SERVER_ADMIN_PASSWORD)
+        val="$(openssl rand -hex 16)" how="新規生成（値はデプロイ後、サーバーの ~/containers/space/space-env.yml で確認できます）" ;;
+      *)
+        printf '  %s の値を入力してください（表示されません）: ' "$key"
+        read -rs val; echo
+        [ -n "$val" ] || die "$key が空です。"
+        how="入力値" ;;
+    esac
+  fi
+  printf '%s' "$val" | gh secret set "$key" --env production --repo "$REPO"
+  echo "  $key: $how"
+done
+unset val current
+
+# --- 6. push ---
 say "main を push"
 git push -u origin main
 

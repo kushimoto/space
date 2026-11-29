@@ -1,6 +1,6 @@
 # 本番 Pod 定義（rootless Podman + Quadlet の space.kube から読み込む）。
 # ansible/deploy.yml が {{ space_dir }}/space-pod.yml として配置する（手で編集しない）。
-# シークレットはこのファイルに書かない。サーバー上の space-env.yml に置く（README「リリースとデプロイ」参照）。
+# シークレットはこのファイルに書かない。GitHub Secrets → space-env.yml 経由で注入する（README「リリースとデプロイ」参照）。
 #
 # Created with podman-5.6.0
 apiVersion: v1
@@ -48,7 +48,7 @@ spec:
     - mountPath: /var/lib/postgresql/data
       name: home-kusshie-space-data-db-host-0
   - env:
-    # "<APIキー名>: <シークレット>" 形式。実値はサーバー上の space-env.yml（Git 管理外）に置く。
+    # "<APIキー名>: <シークレット>" 形式。実値は space-env.yml から注入する。
     - name: LIVEKIT_KEYS
       valueFrom:
         configMapKeyRef:
@@ -80,7 +80,7 @@ spec:
     - mountPath: /usr/share/opensearch/data
       name: home-kusshie-space-data-opensearch-host-0
   # アプリ本体。環境変数（シークレット含む）はすべてサーバー上の space-env.yml
-  # （kind: ConfigMap / name: space-env。Git 管理外。ansible/setup.yml が生成）から注入する。
+  # （kind: ConfigMap / name: space-env。GitHub Secrets から ansible/deploy.yml が生成）から注入する。
   # image はデプロイ時に ghcr.io/<owner>/<repo>:<version> が入る。
   - envFrom:
     - configMapRef:

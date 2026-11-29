@@ -2,6 +2,9 @@
 #
 #   ansible-playbook -i "<host>," ansible/deploy.yml -e space_image=ghcr.io/<owner>/<repo>:<version>
 #
+#   環境変数 SPACE_MANAGE_ENV=true のときは、シークレット（group_vars の space_env_secret_keys と同名の
+#   環境変数）から space-env.yml を作り直す。CI はこのモードで動く。
+#
 #   レジストリが非公開の場合は -e registry_user=<user> と環境変数 REGISTRY_TOKEN を渡す
 #   （pull の間だけ login し、直後に logout する）。
 - name: Deploy Space
@@ -11,11 +14,54 @@
     registry: "{{ space_image.split('/')[0] }}"
     registry_user: ""
     registry_token: "{{ lookup('env', 'REGISTRY_TOKEN') }}"
+    space_manage_env: "{{ lookup('env', 'SPACE_MANAGE_ENV') | default('false', true) }}"
   tasks:
     - name: space_image が指定されていること
       ansible.builtin.assert:
         that: space_image is defined and ':' in space_image
         fail_msg: "-e space_image=ghcr.io/<owner>/<repo>:<version> を指定してください。"
+
+    - name: 配置ディレクトリ
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+      loop:
+        - "{{ space_dir }}"
+        - "{{ space_quadlet_dir }}"
+
+    # --- 環境変数（シークレット含む） ---
+    # CI では GitHub Secrets から space-env.yml を毎回作り直す。手元からの実行など
+    # SPACE_MANAGE_ENV を立てていない場合は、サーバーに既にある space-env.yml をそのまま使う。
+    - name: GitHub Secrets から環境変数を組み立てる
+      when: space_manage_env | bool
+      block:
+        - name: シークレットを読み込む
+          ansible.builtin.set_fact:
+            space_env_secrets: "{{ space_env_secrets | default({}) | combine({item: lookup('env', item)}) }}"
+          loop: "{{ space_env_secret_keys }}"
+          no_log: true
+
+        - name: 未登録のシークレットがあれば中断（サーバーの設定を空で上書きしない）
+          ansible.builtin.assert:
+            that: space_env_secret_keys | reject('in', space_env_secrets | dict2items | selectattr('value') | map(attribute='key') | list) | list | length == 0
+            fail_msg: >-
+              GitHub の Environment "production" に未登録の Secrets があります:
+              {{ space_env_secret_keys | reject('in', space_env_secrets | dict2items | selectattr('value') | map(attribute='key') | list) | join(', ') }}
+            quiet: true
+
+        - name: 値を組み立てる
+          ansible.builtin.set_fact:
+            space_env: >-
+              {{ space_env_public | combine(space_env_secrets)
+                 | combine({'LIVEKIT_KEYS': space_env_public.LIVEKIT_API_KEY ~ ': ' ~ space_env_secrets.LIVEKIT_API_SECRET}) }}
+          no_log: true
+
+        - name: space-env.yml を配置
+          ansible.builtin.template:
+            src: space-env.yml.j2
+            dest: "{{ space_dir }}/space-env.yml"
+            mode: "0600"
+          no_log: true
 
     - name: space-env.yml の存在確認
       ansible.builtin.stat:
@@ -24,7 +70,7 @@
 
     - name: space-env.yml が無ければ中断
       ansible.builtin.fail:
-        msg: "{{ space_dir }}/space-env.yml がありません。先に ansible/setup.yml を実行してください。"
+        msg: "{{ space_dir }}/space-env.yml がありません。GitHub Actions の release ワークフローからデプロイしてください。"
       when: not env_file.stat.exists
 
     # 先に pull しておき、停止時間を再起動の分だけにする。
@@ -48,11 +94,6 @@
           changed_when: false
           failed_when: false
 
-    - name: Quadlet ディレクトリ
-      ansible.builtin.file:
-        path: "{{ space_quadlet_dir }}"
-        state: directory
-        mode: "0755"
 
     - name: space-pod.yml を配置
       ansible.builtin.template:

@@ -1,24 +1,16 @@
 # 本番サーバーの初期セットアップ（1 回だけ。再実行して安全）。通常は scripts/bootstrap-deploy.sh から呼ぶ。
 #
-#   ansible-playbook -i "<ssh接続先>," ansible/setup.yml [-e deploy_pubkey="ssh-ed25519 ..."] [-e space_env_force=true]
+#   ansible-playbook -i "<ssh接続先>," ansible/setup.yml [-e deploy_pubkey="ssh-ed25519 ..."]
 #
-#   - {{ space_dir }}/space-env.yml（シークレット入りの ConfigMap。Git 管理外）を生成する
-#       * 稼働中のアプリコンテナがあれば、その環境変数を引き継ぐ
-#         （X のトークン・SESSION_SECRET・VAPID 鍵は変えると利用者に影響するため維持）
-#       * LiveKit のシークレットは必ず新規生成する（旧値は開発用の値と同じで、リポジトリに載っているため）
-#       * 無い値（新規サーバーなど）は生成する。X のトークンだけは生成できないので警告する
-#     既にある場合は触らない（-e space_env_force=true で作り直す。旧版はバックアップされる）
+#   - 配置ディレクトリを作る
 #   - linger を有効化する（ログアウト後もユーザーサービスを動かす）
 #   - deploy_pubkey を渡すと、GitHub Actions 用のデプロイ鍵を authorized_keys に登録する
+#   環境変数（space-env.yml）はここでは作らない。GitHub Secrets から ansible/deploy.yml が配置する。
 - name: Set up Space server
   hosts: all
   gather_facts: true
   vars:
-    space_env_force: false
     deploy_key_comment: space-deploy@github-actions
-    # イメージ由来・実行環境由来で、引き継がない変数。LIVEKIT_* のシークレットは作り直す。
-    env_ignored: [PATH, HOME, HOSTNAME, TERM, container, NODE_VERSION, YARN_VERSION, LIVEKIT_KEYS, LIVEKIT_API_SECRET]
-    env_required: [TWITTER_CLIENT_ID, TWITTER_CLIENT_SECRET, TWITTER_CALLBACK_URL, LIVEKIT_WS_URL]
   tasks:
     - name: 配置ディレクトリ
       ansible.builtin.file:
@@ -32,102 +24,6 @@
       ansible.builtin.command:
         cmd: mkdir -p {{ space_dir }}/data/db
         creates: "{{ space_dir }}/data/db"
-
-    - name: space-env.yml の存在確認
-      ansible.builtin.stat:
-        path: "{{ space_dir }}/space-env.yml"
-      register: env_file
-
-    - name: space-env.yml を生成
-      when: space_env_force | bool or not env_file.stat.exists
-      block:
-        - name: 稼働中のアプリコンテナの環境変数を取得
-          ansible.builtin.command:
-            cmd: podman inspect {{ space_app_container }} --format {% raw %}'{{json .Config.Env}}'{% endraw %}
-          register: inspect
-          changed_when: false
-          failed_when: false
-          no_log: true
-
-        - name: 現在の値を引き継ぐ
-          ansible.builtin.set_fact:
-            current_env: "{{ current_env | default({}) | combine({item.split('=', 1)[0]: item.split('=', 1)[1]}) }}"
-          loop: "{{ (inspect.stdout | from_json) if inspect.rc == 0 else [] }}"
-          when: "'=' in item and item.split('=', 1)[0] not in env_ignored"
-          no_log: true
-
-        - name: 引き継ぎ元
-          ansible.builtin.debug:
-            msg: >-
-              {{ '稼働中の ' ~ space_app_container ~ ' から ' ~ (current_env | default({}) | length) ~ ' 項目を引き継ぎます。'
-                 if inspect.rc == 0 else space_app_container ~ ' が見つかりません。新規サーバーとして値を生成します。' }}
-
-        - name: VAPID 鍵を生成（無い場合のみ）
-          ansible.builtin.command:
-            argv:
-              - podman
-              - run
-              - --rm
-              - docker.io/library/node:22-slim
-              - node
-              - -e
-              - |
-                const c = require("crypto").createECDH("prime256v1"); c.generateKeys();
-                const priv = Buffer.concat([Buffer.alloc(32), c.getPrivateKey()]).subarray(-32);
-                console.log(JSON.stringify({ VAPID_PUBLIC_KEY: c.getPublicKey("base64url"), VAPID_PRIVATE_KEY: priv.toString("base64url") }));
-          register: vapid
-          when: not (current_env | default({})).get('VAPID_PUBLIC_KEY') or not (current_env | default({})).get('VAPID_PRIVATE_KEY')
-          no_log: true
-
-        # password lookup は評価のたびに値が変わるので、set_fact で 1 回だけ確定させる。
-        - name: 乱数を確定
-          ansible.builtin.set_fact:
-            new_livekit_secret: "{{ lookup('ansible.builtin.password', '/dev/null length=64 chars=digits,abcdef') }}"
-            new_session_secret: "{{ lookup('ansible.builtin.password', '/dev/null length=64 chars=digits,abcdef') }}"
-            new_admin_password: "{{ lookup('ansible.builtin.password', '/dev/null length=32 chars=digits,abcdef') }}"
-          no_log: true
-
-        - name: 値を組み立てる（既定値 < 生成値 < 現在の値 < LiveKit の新シークレット）
-          ansible.builtin.set_fact:
-            space_env: >-
-              {{ {
-                   'DATABASE_URL': 'postgresql://space:space@127.0.0.1:5432/space?schema=public',
-                   'LIVEKIT_API_KEY': 'spacekey',
-                   'LIVEKIT_HTTP_URL': 'http://localhost:7880',
-                   'OPENSEARCH_URL': 'http://127.0.0.1:9200',
-                   'OPENSEARCH_LOG_INDEX': 'space-logs',
-                   'VAPID_SUBJECT': 'mailto:admin@example.com',
-                   'SESSION_SECRET': new_session_secret,
-                   'SERVER_ADMIN_PASSWORD': new_admin_password
-                 }
-                 | combine((vapid.stdout | from_json) if vapid is not skipped else {})
-                 | combine(current_env | default({}))
-                 | combine({'LIVEKIT_API_SECRET': new_livekit_secret}) }}
-          no_log: true
-
-        - name: LIVEKIT_KEYS を API キーとシークレットから作る
-          ansible.builtin.set_fact:
-            space_env: "{{ space_env | combine({'LIVEKIT_KEYS': space_env.LIVEKIT_API_KEY ~ ': ' ~ new_livekit_secret}) }}"
-          no_log: true
-
-        - name: space-env.yml を書き出す
-          ansible.builtin.template:
-            src: space-env.yml.j2
-            dest: "{{ space_dir }}/space-env.yml"
-            mode: "0600"
-            backup: true
-          no_log: true
-
-        - name: 生成結果
-          ansible.builtin.debug:
-            msg: >-
-              {{ space_dir }}/space-env.yml を作成しました（{{ space_env | length }} 項目。LiveKit のシークレットは新規生成）。
-              {{ '管理者パスワードを新規生成しました（同ファイルの SERVER_ADMIN_PASSWORD）。' if 'SERVER_ADMIN_PASSWORD' not in (current_env | default({})) else '' }}
-
-        - name: 自動生成できない値の警告
-          ansible.builtin.debug:
-            msg: "⚠️ 未設定の値があります。{{ space_dir }}/space-env.yml に追記してください: {{ env_required | reject('in', space_env) | join(', ') }}"
-          when: env_required | reject('in', space_env) | list | length > 0
 
     - name: linger を有効化（ログアウト後もユーザーサービスを動かす）
       ansible.builtin.command:

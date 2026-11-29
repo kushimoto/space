@@ -83,13 +83,37 @@ git push --follow-tags       # タグの push がデプロイの引き金
 
 | ファイル（サーバー） | 元 | 管理 |
 |------|------|------|
-| `~/containers/space/space-pod.yml` | `ansible/templates/space-pod.yml.j2` | Git（デプロイのたびに Ansible が配置） |
-| `~/.config/containers/systemd/space.kube` | `ansible/templates/space.kube.j2` | Git（同上） |
-| `~/containers/space/space-env.yml` | `ansible/setup.yml` が生成 | **Git 管理外**。シークレットを含む環境変数 |
+| `~/containers/space/space-pod.yml` | `ansible/templates/space-pod.yml.j2` | Git |
+| `~/.config/containers/systemd/space.kube` | `ansible/templates/space.kube.j2` | Git |
+| `~/containers/space/space-env.yml` | `ansible/templates/space-env.yml.j2` | 値は GitHub Secrets と `ansible/group_vars/all.yml` |
 
-サーバー上のファイルは手で編集しない（次のデプロイで上書きされる）。配置先は `ansible/group_vars/all.yml`。
+3 つともデプロイのたびに Ansible が配置し直すので、サーバー上では手で編集しない。
 
-初回セットアップは手元の PC から 1 コマンドで行う（`gh auth login` 済み・`ansible` 導入済みで、サーバーへ ssh で入れること）:
+### 環境変数とシークレット
+
+アプリの環境変数は 2 か所で管理し、デプロイ時に CI が `space-env.yml`（権限 600）へ書き出す。
+
+| 種類 | 管理場所 | 変更方法 |
+|------|------|------|
+| シークレット（下表） | GitHub の Settings → Environments → `production` → Secrets | 値を更新し、Actions で最新の Release を Re-run |
+| それ以外（ドメイン・URL など） | `ansible/group_vars/all.yml` の `space_env_public` | コミットして次のリリースで反映 |
+
+| Secret | 内容 |
+|------|------|
+| `TWITTER_CLIENT_ID` / `TWITTER_CLIENT_SECRET` / `TWITTER_BEARER_TOKEN` | X API の認証情報 |
+| `LIVEKIT_API_SECRET` | LiveKit のシークレット（`openssl rand -hex 32`） |
+| `SESSION_SECRET` | Cookie セッションの署名鍵。変えると全員ログアウトになる |
+| `SERVER_ADMIN_PASSWORD` | `/admin` のパスワード |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | Web Push の鍵。変えると既存の通知購読が無効になる |
+| `DEPLOY_HOST` / `DEPLOY_USER` / `DEPLOY_PORT` / `DEPLOY_SSH_KEY` / `DEPLOY_KNOWN_HOSTS` | デプロイ用の SSH 接続情報 |
+
+未登録の Secret が 1 つでもあるとデプロイは配置前に中断する（空の値でサーバーを上書きしない）。
+シークレットを増やすときは `ansible/group_vars/all.yml` の `space_env_secret_keys`、
+`.github/workflows/release.yml` の Deploy ステップの `env`、`scripts/bootstrap-deploy.sh` の `SECRET_KEYS` の 3 か所に足す。
+
+### 初回セットアップ
+
+手元の PC から 1 コマンドで行う（`gh auth login` 済み・`ansible` 導入済みで、サーバーへ ssh で入れること）:
 
 ```bash
 scripts/bootstrap-deploy.sh <ssh接続先>      # 例: kusshie@space.example.com や ~/.ssh/config の Host 名
@@ -99,23 +123,22 @@ scripts/bootstrap-deploy.sh <ssh接続先>      # 例: kusshie@space.example.com
 
 1. GitHub リポジトリを作成して `origin` に設定（既にあればそれを使う）
 2. デプロイ専用の SSH 鍵を生成
-3. `ansible/setup.yml` でサーバーをセットアップ: `space-env.yml` を生成（稼働中のコンテナがあれば現在の値を
-   引き継ぎ、LiveKit のシークレットだけ新規生成。無い値は生成）、linger 有効化、デプロイ鍵の登録
-4. GitHub の Environment `production` に Secrets（`DEPLOY_HOST` / `DEPLOY_USER` / `DEPLOY_PORT` /
-   `DEPLOY_SSH_KEY` / `DEPLOY_KNOWN_HOSTS`）を登録
-5. `main` を push し、確認のうえ最新タグを push（＝初回デプロイ）
+3. `ansible/setup.yml` でサーバーをセットアップ（linger 有効化・デプロイ鍵の登録）
+4. GitHub の Environment `production` に接続用の Secrets（`DEPLOY_*`）を登録
+5. アプリのシークレットを GitHub の Secrets に登録。稼働中のコンテナがあれば現在の本番の値を引き継ぎ、
+   LiveKit のシークレットだけ新規生成する。無い値は生成し、X のトークンは入力を求める。
+   登録済みのものは触らない（`--force-secrets` で登録し直す）
+6. `main` を push し、確認のうえ最新タグを push（＝初回デプロイ）
 
 ssh 設定の接続先が GitHub から届かない場合（LAN 内 IP・ProxyJump）は `--public-host` / `--public-port` で
 公開側の接続先を指定する。
 
-手元から直接デプロイすることもできる（CI を通さない緊急時など）:
+手元から直接デプロイすることもできる（CI を通さない緊急時など）。この場合 `space-env.yml` は
+サーバーにあるものをそのまま使う:
 
 ```bash
 ansible-playbook -i "<ssh接続先>," ansible/deploy.yml -e space_image=ghcr.io/<owner>/<repo>:<version>
 ```
-
-値を後から変えるときはサーバーの `space-env.yml` を直接編集して
-`systemctl --user restart space.service`。
 
 ## 主要ディレクトリ
 

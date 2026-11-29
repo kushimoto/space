@@ -4,3 +4,31 @@ space_quadlet_dir: "{{ ansible_facts.env.HOME }}/.config/containers/systemd"
 space_service: space.service
 space_app_container: space-pod-space-app
 space_health_url: http://127.0.0.1:3000/
+
+# --- アプリの環境変数（space-env.yml の中身） ---
+# 公開ドメイン。コールバック URL や LiveKit の接続先はここから組み立てる。
+space_domain: space.kusshie.com
+
+# シークレットではない設定値。変更は Git で管理し、次のデプロイで反映される。
+space_env_public:
+  DATABASE_URL: "postgresql://space:space@127.0.0.1:5432/space?schema=public"  # Pod 内の postgres（外部非公開）
+  TWITTER_CALLBACK_URL: "https://{{ space_domain }}/auth/twitter/callback"
+  LIVEKIT_API_KEY: spacekey
+  LIVEKIT_WS_URL: "wss://{{ space_domain }}"
+  LIVEKIT_HTTP_URL: http://localhost:7880
+  VAPID_SUBJECT: "mailto:contact@kusshie.com"
+  OPENSEARCH_URL: http://127.0.0.1:9200
+  OPENSEARCH_LOG_INDEX: space-logs
+
+# シークレット。値は GitHub の Environment "production" の Secrets に同名で登録し、
+# release ワークフローが環境変数として渡す。ここを変えたら次の 2 か所も合わせること:
+#   .github/workflows/release.yml（Deploy ステップの env）/ scripts/bootstrap-deploy.sh（SECRET_KEYS）
+space_env_secret_keys:
+  - TWITTER_CLIENT_ID
+  - TWITTER_CLIENT_SECRET
+  - TWITTER_BEARER_TOKEN
+  - LIVEKIT_API_SECRET
+  - SESSION_SECRET
+  - SERVER_ADMIN_PASSWORD
+  - VAPID_PUBLIC_KEY
+  - VAPID_PRIVATE_KEY

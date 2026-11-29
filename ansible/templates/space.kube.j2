@@ -4,7 +4,7 @@ Description=Space Pod
 
 [Kube]
 Yaml={{ space_dir }}/space-pod.yml
-# シークレットを含む環境変数（Git 管理外。ansible/setup.yml が生成）
+# シークレットを含む環境変数（GitHub Secrets から ansible/deploy.yml が生成）
 ConfigMap={{ space_dir }}/space-env.yml
 Network=pasta
 
