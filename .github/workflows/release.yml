@@ -1,6 +1,6 @@
 name: Release
 
-# v* タグの push で: 検証 → イメージを GHCR へ push → 本番へデプロイ → GitHub Release 作成。
+# v* タグの push で: 検証 → イメージを GHCR へ push → Ansible で本番へデプロイ → GitHub Release 作成。
 # リリース手順は README「リリースとデプロイ」を参照。
 on:
   push:
@@ -71,7 +71,6 @@ jobs:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
       DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
       DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
-      REMOTE_DIR: containers/space
     steps:
       - uses: actions/checkout@v4
       - name: Set up SSH
@@ -92,21 +91,16 @@ jobs:
             IdentitiesOnly yes
             StrictHostKeyChecking yes
           CONF
-      - name: Upload pod definition
-        run: |
-          mkdir -p out
-          sed "s|__SPACE_IMAGE__|${IMAGE}|" space-pod.yml > out/space-pod.yml
-          grep -q "image: ${IMAGE}" out/space-pod.yml
-          ssh deploy "mkdir -p ${REMOTE_DIR}/incoming"
-          scp out/space-pod.yml space.kube "deploy:${REMOTE_DIR}/incoming/"
-          scp scripts/deploy-remote.sh "deploy:${REMOTE_DIR}/deploy-remote.sh"
-      - name: Deploy
+      - name: Deploy with Ansible
         # GITHUB_TOKEN はこのジョブの間だけ有効。サーバーでは pull にだけ使い、直後に logout する。
         env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANSIBLE_FORCE_COLOR: "1"
         run: |
-          printf '%s' "$GHCR_TOKEN" \
-            | ssh deploy "bash ${REMOTE_DIR}/deploy-remote.sh '${IMAGE}' '${GITHUB_ACTOR}'"
+          command -v ansible-playbook >/dev/null || pipx install ansible-core
+          # 接続先 "deploy" は上で書いた ~/.ssh/config の Host。
+          ansible-playbook -i "deploy," ansible/deploy.yml \
+            -e "space_image=${IMAGE}" -e "registry_user=${GITHUB_ACTOR}"
 
   github-release:
     needs: deploy

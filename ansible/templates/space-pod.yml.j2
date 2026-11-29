@@ -1,12 +1,13 @@
 # 本番 Pod 定義（rootless Podman + Quadlet の space.kube から読み込む）。
-# シークレットはこのファイルに書かない。サーバー上の space-env.yml に置く（README「デプロイ」参照）。
+# ansible/deploy.yml が {{ space_dir }}/space-pod.yml として配置する（手で編集しない）。
+# シークレットはこのファイルに書かない。サーバー上の space-env.yml に置く（README「リリースとデプロイ」参照）。
 #
 # Created with podman-5.6.0
 apiVersion: v1
 kind: Pod
 metadata:
   annotations:
-    bind-mount-options: /home/kusshie/containers/space/data/db:Z
+    bind-mount-options: {{ space_dir }}/data/db:Z
     io.kubernetes.cri-o.SandboxID/space-app: 251335a107be053004f494fb141bf9d1a0b83471e187de9f4f0be3738f98fc3b
     io.kubernetes.cri-o.SandboxID/space-db: 251335a107be053004f494fb141bf9d1a0b83471e187de9f4f0be3738f98fc3b
     io.kubernetes.cri-o.SandboxID/space-livekit: 251335a107be053004f494fb141bf9d1a0b83471e187de9f4f0be3738f98fc3b
@@ -79,20 +80,20 @@ spec:
     - mountPath: /usr/share/opensearch/data
       name: home-kusshie-space-data-opensearch-host-0
   # アプリ本体。環境変数（シークレット含む）はすべてサーバー上の space-env.yml
-  # （kind: ConfigMap / name: space-env。Git 管理外）から注入する。雛形は space-env.example.yml。
-  # image の __SPACE_IMAGE__ はデプロイ時に CI が ghcr.io/<owner>/<repo>:<version> へ置換する。
+  # （kind: ConfigMap / name: space-env。Git 管理外。ansible/setup.yml が生成）から注入する。
+  # image はデプロイ時に ghcr.io/<owner>/<repo>:<version> が入る。
   - envFrom:
     - configMapRef:
         name: space-env
-    image: __SPACE_IMAGE__
+    image: {{ space_image }}
     name: space-app
     securityContext: {}
   volumes:
   - hostPath:
-      path: /home/kusshie/containers/space/data/db
+      path: {{ space_dir }}/data/db
       type: Directory
     name: home-kusshie-space-data-db-host-0
   - hostPath:
-      path: /home/kusshie/containers/space/data/opensearch
+      path: {{ space_dir }}/data/opensearch
       type: DirectoryOrCreate
     name: home-kusshie-space-data-opensearch-host-0

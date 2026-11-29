@@ -1,0 +1,108 @@
+# 本番デプロイ（GitHub Actions の release ワークフローが実行する）。
+#
+#   ansible-playbook -i "<host>," ansible/deploy.yml -e space_image=ghcr.io/<owner>/<repo>:<version>
+#
+#   レジストリが非公開の場合は -e registry_user=<user> と環境変数 REGISTRY_TOKEN を渡す
+#   （pull の間だけ login し、直後に logout する）。
+- name: Deploy Space
+  hosts: all
+  gather_facts: true
+  vars:
+    registry: "{{ space_image.split('/')[0] }}"
+    registry_user: ""
+    registry_token: "{{ lookup('env', 'REGISTRY_TOKEN') }}"
+  tasks:
+    - name: space_image が指定されていること
+      ansible.builtin.assert:
+        that: space_image is defined and ':' in space_image
+        fail_msg: "-e space_image=ghcr.io/<owner>/<repo>:<version> を指定してください。"
+
+    - name: space-env.yml の存在確認
+      ansible.builtin.stat:
+        path: "{{ space_dir }}/space-env.yml"
+      register: env_file
+
+    - name: space-env.yml が無ければ中断
+      ansible.builtin.fail:
+        msg: "{{ space_dir }}/space-env.yml がありません。先に ansible/setup.yml を実行してください。"
+      when: not env_file.stat.exists
+
+    # 先に pull しておき、停止時間を再起動の分だけにする。
+    - name: イメージを pull
+      block:
+        - name: レジストリへ login
+          ansible.builtin.command:
+            cmd: podman login {{ registry }} --username {{ registry_user }} --password-stdin
+            stdin: "{{ registry_token }}"
+          when: registry_user | length > 0 and registry_token | length > 0
+          changed_when: false
+          no_log: true
+
+        - name: podman pull
+          ansible.builtin.command: podman pull {{ space_image }}
+          changed_when: false
+      always:
+        - name: レジストリから logout
+          ansible.builtin.command: podman logout {{ registry }}
+          when: registry_user | length > 0 and registry_token | length > 0
+          changed_when: false
+          failed_when: false
+
+    - name: Quadlet ディレクトリ
+      ansible.builtin.file:
+        path: "{{ space_quadlet_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: space-pod.yml を配置
+      ansible.builtin.template:
+        src: space-pod.yml.j2
+        dest: "{{ space_dir }}/space-pod.yml"
+        mode: "0644"
+
+    - name: space.kube を配置
+      ansible.builtin.template:
+        src: space.kube.j2
+        dest: "{{ space_quadlet_dir }}/space.kube"
+        mode: "0644"
+
+    - name: Pod を再起動して起動確認
+      tags: restart
+      environment:
+        # SSH の非対話セッションでは未設定のことがある（systemctl --user に必要）。
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.user_uid }}"
+      block:
+        - name: Pod を再起動
+          ansible.builtin.systemd:
+            name: "{{ space_service }}"
+            scope: user
+            state: restarted
+            daemon_reload: true
+
+        # DB 起動待ち＋マイグレーションがあるので最大 3 分待つ。
+        - name: アプリの起動確認
+          ansible.builtin.uri:
+            url: "{{ space_health_url }}"
+            follow_redirects: none
+            status_code: [200, 301, 302, 303, 307, 308]
+            timeout: 5
+          register: health
+          until: health is succeeded
+          retries: 36
+          delay: 5
+      rescue:
+        - name: 直近のアプリログを取得
+          ansible.builtin.shell: >-
+            systemctl --user status {{ space_service }} --no-pager;
+            podman logs --tail 50 {{ space_app_container }}
+          register: diag
+          changed_when: false
+          failed_when: false
+
+        - name: ログを表示
+          ansible.builtin.debug:
+            msg: "{{ (diag.stdout_lines | default([])) + (diag.stderr_lines | default([])) }}"
+
+        - name: デプロイ失敗
+          ansible.builtin.fail:
+            msg: "{{ space_image }} の起動を確認できませんでした。"

@@ -11,12 +11,12 @@
 #
 #   やること（どれも再実行して安全）:
 #     1. GitHub リポジトリを作成し origin に設定（既に origin があればそれを使う）
-#     2. デプロイ専用の SSH 鍵を生成し、公開鍵をサーバーの authorized_keys に登録
-#     3. サーバーで scripts/setup-server.sh を実行（space-env.yml の生成・linger 有効化）
+#     2. デプロイ専用の SSH 鍵を生成
+#     3. ansible/setup.yml でサーバーをセットアップ（space-env.yml の生成・linger 有効化・デプロイ鍵の登録）
 #     4. GitHub の Environment "production" に DEPLOY_* の Secrets を登録
 #     5. main を push。確認のうえ最新タグを push（＝デプロイ開始）
 #
-#   必要なもの: gh（`gh auth login` 済み）、サーバーへ ssh で入れること。
+#   必要なもの: gh（`gh auth login` 済み）、ansible、サーバーへ ssh で入れること（サーバー側は python3 が必要）。
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -39,6 +39,7 @@ say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 die() { echo "エラー: $*" >&2; exit 1; }
 
 command -v gh >/dev/null || die "gh CLI が必要です: https://cli.github.com/ （インストール後 gh auth login）"
+command -v ansible-playbook >/dev/null || die "ansible が必要です（例: sudo apt install ansible / pipx install ansible-core）。"
 gh auth status >/dev/null 2>&1 || die "gh auth login を先に実行してください。"
 [ -z "$(git status --porcelain)" ] || die "未コミットの変更があります。コミットしてから実行してください。"
 
@@ -71,21 +72,17 @@ fi
 REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 
 # --- 2. デプロイ鍵 ---
-say "デプロイ専用 SSH 鍵を生成してサーバーに登録"
+say "デプロイ専用 SSH 鍵を生成"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 COMMENT="space-deploy@github-actions"
 ssh-keygen -q -t ed25519 -N "" -C "$COMMENT" -f "$WORK/id_deploy"
-# 同じコメントの古い鍵を消してから追加する（再実行で鍵が増えないように）。
-ssh "$TARGET" "umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; \
-  grep -v ' $COMMENT\$' ~/.ssh/authorized_keys > ~/.ssh/authorized_keys.tmp || true; \
-  cat >> ~/.ssh/authorized_keys.tmp; mv ~/.ssh/authorized_keys.tmp ~/.ssh/authorized_keys" < "$WORK/id_deploy.pub"
 
-# --- 3. サーバー側セットアップ ---
-say "サーバーで space-env.yml を生成"
-ssh "$TARGET" 'mkdir -p ~/containers/space'
-scp -q scripts/setup-server.sh "$TARGET:containers/space/setup-server.sh"
-ssh "$TARGET" 'bash ~/containers/space/setup-server.sh'
+# --- 3. サーバー側セットアップ（Ansible） ---
+say "サーバーをセットアップ（space-env.yml の生成・linger・デプロイ鍵の登録）"
+# 接続先が user@host 形式でも ~/.ssh/config の Host 名でも通るよう、ホスト部とユーザーを分けて渡す。
+ansible-playbook -i "${TARGET#*@}," -u "$SSH_USER" ansible/setup.yml \
+  -e "{\"deploy_pubkey\": \"$(cat "$WORK/id_deploy.pub")\"}"
 
 # --- 4. GitHub 側の Secrets ---
 say "GitHub から見た接続先 $SSH_USER@$HOST:$PORT を確認"

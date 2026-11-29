@@ -6,8 +6,8 @@ data
 .env.example
 README.md
 space.tar.gz
-.git.github
+.git
+.github
 *.wav
-space-pod.yml
-space.kube
-space-env*.yml
+ansible
+scripts

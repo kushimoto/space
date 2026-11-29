@@ -1,0 +1,6 @@
+# 本番サーバー上の配置（rootless Podman + Quadlet）。
+space_dir: "{{ ansible_facts.env.HOME }}/containers/space"
+space_quadlet_dir: "{{ ansible_facts.env.HOME }}/.config/containers/systemd"
+space_service: space.service
+space_app_container: space-pod-space-app
+space_health_url: http://127.0.0.1:3000/

@@ -1,0 +1,10 @@
+# 本番の環境変数（シークレット含む）。ansible/setup.yml が生成。Git に入れないこと。
+# 変更後は systemctl --user restart {{ space_service }} で反映。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: space-env
+data:
+{% for key in space_env | sort %}
+  {{ key }}: {{ space_env[key] | string | to_json }}
+{% endfor %}

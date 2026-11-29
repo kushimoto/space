@@ -69,8 +69,8 @@ npm version patch            # 0.1.0 → 0.1.1（minor / major も同様）。�
 git push --follow-tags       # タグの push がデプロイの引き金
 ```
 
-タグ push 後の流れ: CI → イメージを `ghcr.io/<owner>/<repo>:<version>` へ push → SSH で本番へ入り
-`scripts/deploy-remote.sh` を実行（pull → `space-pod.yml` / `space.kube` 差し替え →
+タグ push 後の流れ: CI → イメージを `ghcr.io/<owner>/<repo>:<version>` へ push → Ansible
+（`ansible/deploy.yml`）で本番へデプロイ（pull → `space-pod.yml` / `space.kube` を配置 →
 `systemctl --user restart space.service` → 起動確認）→ GitHub Release 作成。
 ロールバックは、戻したいタグの Release ワークフロー実行を Actions 画面から Re-run する。
 
@@ -78,13 +78,15 @@ git push --follow-tags       # タグの push がデプロイの引き金
 
 ### 本番サーバーの構成（rootless Podman + Quadlet。Docker は使わない）
 
-| ファイル | 置き場所（サーバー） | 管理 |
+| ファイル（サーバー） | 元 | 管理 |
 |------|------|------|
-| `space-pod.yml` | `~/containers/space/space-pod.yml` | Git（デプロイ時に CI が配置。`__SPACE_IMAGE__` を実イメージへ置換） |
-| `space.kube` | `~/.config/containers/systemd/space.kube` | Git（デプロイ時に CI が配置） |
-| `space-env.yml` | `~/containers/space/space-env.yml` | **Git 管理外**。シークレットを含む環境変数（雛形: `space-env.example.yml`） |
+| `~/containers/space/space-pod.yml` | `ansible/templates/space-pod.yml.j2` | Git（デプロイのたびに Ansible が配置） |
+| `~/.config/containers/systemd/space.kube` | `ansible/templates/space.kube.j2` | Git（同上） |
+| `~/containers/space/space-env.yml` | `ansible/setup.yml` が生成 | **Git 管理外**。シークレットを含む環境変数 |
 
-初回セットアップは手元の PC から 1 コマンドで行う（`gh auth login` 済みで、サーバーへ ssh で入れること）:
+サーバー上のファイルは手で編集しない（次のデプロイで上書きされる）。配置先は `ansible/group_vars/all.yml`。
+
+初回セットアップは手元の PC から 1 コマンドで行う（`gh auth login` 済み・`ansible` 導入済みで、サーバーへ ssh で入れること）:
 
 ```bash
 scripts/bootstrap-deploy.sh <ssh接続先>      # 例: kusshie@space.example.com や ~/.ssh/config の Host 名
@@ -93,15 +95,23 @@ scripts/bootstrap-deploy.sh <ssh接続先>      # 例: kusshie@space.example.com
 これが行うこと（再実行して安全）:
 
 1. GitHub リポジトリを作成して `origin` に設定（既にあればそれを使う）
-2. デプロイ専用の SSH 鍵を生成し、公開鍵をサーバーの `authorized_keys` に登録
-3. サーバーで `scripts/setup-server.sh` を実行し `space-env.yml` を生成。稼働中のコンテナがあれば
-   現在の値を引き継ぎ、LiveKit のシークレットだけ新規生成する（無い値は生成）。linger も有効化
+2. デプロイ専用の SSH 鍵を生成
+3. `ansible/setup.yml` でサーバーをセットアップ: `space-env.yml` を生成（稼働中のコンテナがあれば現在の値を
+   引き継ぎ、LiveKit のシークレットだけ新規生成。無い値は生成）、linger 有効化、デプロイ鍵の登録
 4. GitHub の Environment `production` に Secrets（`DEPLOY_HOST` / `DEPLOY_USER` / `DEPLOY_PORT` /
    `DEPLOY_SSH_KEY` / `DEPLOY_KNOWN_HOSTS`）を登録
 5. `main` を push し、確認のうえ最新タグを push（＝初回デプロイ）
 
 ssh 設定の接続先が GitHub から届かない場合（LAN 内 IP・ProxyJump）は `--public-host` / `--public-port` で
-公開側の接続先を指定する。値を後から変えるときはサーバーの `space-env.yml` を直接編集して
+公開側の接続先を指定する。
+
+手元から直接デプロイすることもできる（CI を通さない緊急時など）:
+
+```bash
+ansible-playbook -i "<ssh接続先>," ansible/deploy.yml -e space_image=ghcr.io/<owner>/<repo>:<version>
+```
+
+値を後から変えるときはサーバーの `space-env.yml` を直接編集して
 `systemctl --user restart space.service`。
 
 ## 主要ディレクトリ
@@ -113,4 +123,5 @@ app/components/    # 共有 UI
 prisma/            # schema・migrations
 server.js          # 本番 Express（最エッジのアクセスログ）
 docs/              # 運用・テスト手順
+ansible/           # 本番デプロイ（deploy.yml）と初期セットアップ（setup.yml）
 ```

@@ -12,7 +12,7 @@
 # 配布用アーカイブ（巨大バイナリ。リポジトリに含めない）
 /space.tar.gz
 
-# 本番の環境変数（シークレット）。雛形は space-env.example.yml
+# 本番の環境変数（シークレット）。サーバー上で ansible/setup.yml が生成する
 /space-env.yml
 
 # 音源の作業ファイル
