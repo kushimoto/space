@@ -1,7 +1,10 @@
 FROM node:22 AS builder
 
+# ビルド対象の CPU アーキテクチャ（amd64 / arm64）。BuildKit・Podman が自動で設定する。
+# tini は静的バイナリなのでアーキテクチャごとに別ファイルを取得する（無印の tini-static は amd64 専用）。
+ARG TARGETARCH
 ENV TINI_VERSION=v0.19.0
-ADD https://github.com/krallin/tini/releases/download/${TINI_VERSION}/tini-static /tini-static
+ADD https://github.com/krallin/tini/releases/download/${TINI_VERSION}/tini-static-${TARGETARCH} /tini-static
 RUN chmod +x /tini-static
 
 COPY ./ /app/

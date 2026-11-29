@@ -78,6 +78,9 @@ git push --follow-tags       # タグの push がデプロイの引き金
 
 ### 本番サーバーの構成（rootless Podman + Quadlet。Docker は使わない）
 
+イメージは amd64 / arm64 の両対応（マルチアーキテクチャ）で push されるので、x86 サーバーでも Arm サーバーでも
+同じ手順で動く。Pod 内の PostgreSQL・LiveKit・OpenSearch の公式イメージも arm64 に対応している。
+
 | ファイル（サーバー） | 元 | 管理 |
 |------|------|------|
 | `~/containers/space/space-pod.yml` | `ansible/templates/space-pod.yml.j2` | Git（デプロイのたびに Ansible が配置） |
