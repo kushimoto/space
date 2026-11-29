@@ -123,7 +123,8 @@ scripts/bootstrap-deploy.sh <ssh接続先>      # 例: kusshie@space.example.com
 
 1. GitHub リポジトリを作成して `origin` に設定（既にあればそれを使う）
 2. デプロイ専用の SSH 鍵を生成
-3. `ansible/setup.yml` でサーバーをセットアップ（linger 有効化・デプロイ鍵の登録）
+3. `ansible/setup.yml` でサーバーをセットアップ（Podman が無ければ導入・linger 有効化・デプロイ鍵の登録。
+   導入と linger には sudo が必要）
 4. GitHub の Environment `production` に接続用の Secrets（`DEPLOY_*`）を登録
 5. アプリのシークレットを GitHub の Secrets に登録。稼働中のコンテナがあれば現在の本番の値を引き継ぎ、
    LiveKit のシークレットだけ新規生成する。無い値は生成し、X のトークンは入力を求める。

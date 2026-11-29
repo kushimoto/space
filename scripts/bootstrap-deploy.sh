@@ -13,7 +13,7 @@
 #   やること（どれも再実行して安全）:
 #     1. GitHub リポジトリを作成し origin に設定（既に origin があればそれを使う）
 #     2. デプロイ専用の SSH 鍵を生成
-#     3. ansible/setup.yml でサーバーをセットアップ（linger 有効化・デプロイ鍵の登録）
+#     3. ansible/setup.yml でサーバーをセットアップ（Podman 導入・linger 有効化・デプロイ鍵の登録）
 #     4. GitHub の Environment "production" に接続用の Secrets（DEPLOY_*）を登録
 #     5. アプリのシークレット（X のトークンなど）を、現在の本番の値から GitHub の Secrets に登録
 #     6. main を push。確認のうえ最新タグを push（＝デプロイ開始）
@@ -61,8 +61,7 @@ if [ -z "$PUBLIC_HOST" ]; then
 fi
 
 say "サーバーへの接続確認 ($TARGET)"
-ssh "$TARGET" 'podman --version' \
-  || die "ssh $TARGET で接続できない、または podman がありません。"
+ssh -T "$TARGET" 'python3 --version' || die "ssh $TARGET で接続できない、または python3 がありません。"
 
 # --- 1. リポジトリ ---
 if git remote get-url origin >/dev/null 2>&1; then
@@ -82,7 +81,7 @@ COMMENT="space-deploy@github-actions"
 ssh-keygen -q -t ed25519 -N "" -C "$COMMENT" -f "$WORK/id_deploy"
 
 # --- 3. サーバー側セットアップ（Ansible） ---
-say "サーバーをセットアップ（linger・デプロイ鍵の登録）"
+say "サーバーをセットアップ（Podman 導入・linger・デプロイ鍵の登録）"
 # 接続先が user@host 形式でも ~/.ssh/config の Host 名でも通るよう、ホスト部とユーザーを分けて渡す。
 ansible-playbook -i "${TARGET#*@}," -u "$SSH_USER" ansible/setup.yml \
   -e "{\"deploy_pubkey\": \"$(cat "$WORK/id_deploy.pub")\"}"
@@ -116,7 +115,7 @@ SECRET_KEYS=(TWITTER_CLIENT_ID TWITTER_CLIENT_SECRET TWITTER_BEARER_TOKEN LIVEKI
 
 say "アプリのシークレットを GitHub に登録"
 registered="$(gh secret list --env production --repo "$REPO" --json name -q '.[].name')"
-current="$(ssh "$TARGET" "podman inspect space-pod-space-app --format '{{range .Config.Env}}{{println .}}{{end}}'" 2>/dev/null || true)"
+current="$(ssh -T "$TARGET" "podman inspect space-pod-space-app --format '{{range .Config.Env}}{{println .}}{{end}}'" 2>/dev/null || true)"
 [ -n "$current" ] || echo "  稼働中のコンテナ space-pod-space-app が見つかりません。新規サーバーとして値を用意します。"
 current_value() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }' <<<"$current"; }
 b64url() { base64 -w0 | tr '+/' '-_' | tr -d '='; }
@@ -165,7 +164,7 @@ TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
 if [ -n "$TAG" ]; then
   if [ "$RELEASE" -eq 0 ]; then
     printf '\n%s を push して本番へデプロイしますか？（Pod 再起動で進行中のスペースは切断されます） [y/N] ' "$TAG"
-    read -r ans
+    read -r ans || ans=""
     case "$ans" in y|Y) RELEASE=1 ;; esac
   fi
   if [ "$RELEASE" -eq 1 ]; then

@@ -2,8 +2,9 @@
 #
 #   ansible-playbook -i "<ssh接続先>," ansible/setup.yml [-e deploy_pubkey="ssh-ed25519 ..."]
 #
+#   - Podman が無ければインストールする（sudo が必要）
 #   - 配置ディレクトリを作る
-#   - linger を有効化する（ログアウト後もユーザーサービスを動かす）
+#   - linger を有効化する（ログアウト後もユーザーサービスを動かす。未設定なら sudo が必要）
 #   - deploy_pubkey を渡すと、GitHub Actions 用のデプロイ鍵を authorized_keys に登録する
 #   環境変数（space-env.yml）はここでは作らない。GitHub Secrets から ansible/deploy.yml が配置する。
 - name: Set up Space server
@@ -12,6 +13,20 @@
   vars:
     deploy_key_comment: space-deploy@github-actions
   tasks:
+    - name: Podman の有無を確認
+      ansible.builtin.command: podman --version
+      register: podman_check
+      changed_when: false
+      failed_when: false
+
+    # 新規サーバー向け。入っていれば何もしない（sudo も使わない）。
+    - name: Podman をインストール
+      ansible.builtin.package:
+        name: podman
+        state: present
+      become: true
+      when: podman_check.rc != 0
+
     - name: 配置ディレクトリ
       ansible.builtin.file:
         path: "{{ item }}"
@@ -25,17 +40,17 @@
         cmd: mkdir -p {{ space_dir }}/data/db
         creates: "{{ space_dir }}/data/db"
 
-    - name: linger を有効化（ログアウト後もユーザーサービスを動かす）
+    - name: linger の状態を確認
+      ansible.builtin.stat:
+        path: "/var/lib/systemd/linger/{{ ansible_facts.user_id }}"
+      register: linger_file
+
+    # ログアウト後もユーザーサービス（Quadlet）が動き続けるようにする。root 権限が必要。
+    - name: linger を有効化
       ansible.builtin.command:
         cmd: loginctl enable-linger {{ ansible_facts.user_id }}
-        creates: "/var/lib/systemd/linger/{{ ansible_facts.user_id }}"
-      register: linger
-      failed_when: false
-
-    - name: linger の警告
-      ansible.builtin.debug:
-        msg: "⚠️ linger を有効化できませんでした。サーバーで sudo loginctl enable-linger {{ ansible_facts.user_id }} を実行してください。"
-      when: linger.rc | default(0) != 0
+      become: true
+      when: not linger_file.stat.exists
 
     - name: デプロイ鍵を登録
       when: deploy_pubkey is defined
