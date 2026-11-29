@@ -128,6 +128,7 @@ if [ -z "$(current_value VAPID_PUBLIC_KEY)" ] || [ -z "$(current_value VAPID_PRI
   NEW_VAPID_PRIVATE="$(openssl ec -in "$WORK/vapid.pem" -outform DER 2>/dev/null | tail -c +8 | head -c 32 | b64url)"
 fi
 
+MISSING_SECRETS=()
 for key in "${SECRET_KEYS[@]}"; do
   if [ "$FORCE_SECRETS" -eq 0 ] && grep -qx "$key" <<<"$registered"; then
     echo "  $key: 登録済み（そのまま）"
@@ -145,9 +146,16 @@ for key in "${SECRET_KEYS[@]}"; do
       SERVER_ADMIN_PASSWORD)
         val="$(openssl rand -hex 16)" how="新規生成（値はデプロイ後、サーバーの ~/containers/space/space-env.yml で確認できます）" ;;
       *)
-        printf '  %s の値を入力してください（表示されません）: ' "$key"
-        read -rs val; echo
-        [ -n "$val" ] || die "$key が空です。"
+        # 生成できない値（X のトークン）。端末から実行していれば入力を求め、そうでなければ後回しにする。
+        if [ -t 0 ]; then
+          printf '  %s の値を入力してください（表示されません。空 Enter で後回し）: ' "$key"
+          read -rs val; echo
+        fi
+        if [ -z "$val" ]; then
+          MISSING_SECRETS+=("$key")
+          echo "  $key: 未登録（後で登録してください）"
+          continue
+        fi
         how="入力値" ;;
     esac
   fi
@@ -161,7 +169,13 @@ say "main を push"
 git push -u origin main
 
 TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
-if [ -n "$TAG" ]; then
+if [ "${#MISSING_SECRETS[@]}" -gt 0 ]; then
+  say "未登録のシークレットがあります（登録するまでデプロイは配置前に中断します）"
+  for key in "${MISSING_SECRETS[@]}"; do
+    echo "  gh secret set $key --env production --repo $REPO"
+  done
+  [ -z "$TAG" ] || echo "登録後にデプロイ: git push origin $TAG"
+elif [ -n "$TAG" ]; then
   if [ "$RELEASE" -eq 0 ]; then
     printf '\n%s を push して本番へデプロイしますか？（Pod 再起動で進行中のスペースは切断されます） [y/N] ' "$TAG"
     read -r ans || ans=""
