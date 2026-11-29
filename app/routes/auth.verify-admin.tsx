@@ -2,7 +2,7 @@
 import { redirect, data, Form, useActionData, useLoaderData } from "react-router";
 import { KeyIcon, ExclamationTriangleIcon, SpeakerWaveIcon, EnvelopeIcon, CheckCircleIcon } from "@heroicons/react/24/outline";
 import { getSessionFromRequest, commitSession } from "~/utils/session.server";
-import { SPACE_PATH_RE } from "~/utils/routing";
+import { SPACE_PATH_RE, safeRedirectTo } from "~/utils/routing";
 import { consumeTokenAndLogin } from "~/utils/registration.server";
 import { createEmailVerification } from "~/utils/email-verification.server";
 import { LegalConsentCheckbox, CONSENT_FIELD, isConsentChecked } from "~/components/legal-consent";
@@ -26,7 +26,8 @@ export async function loader({ request }: Route.LoaderArgs) {
   if (session.get("userId")) return redirect("/spaces");
 
   // 一般ゲストが下のボタンを押した時のために、戻り先URLをフロントに渡す
-  const redirectTo = session.get("auth_redirect_to") || "/spaces";
+  // 読むときも検査する（`/spaces.data` のような単一フェッチ内部 URL を掴んだ古い Cookie の救済も兼ねる）
+  const redirectTo = safeRedirectTo(session.get("auth_redirect_to"));
 
   return { redirectTo };
 }
@@ -39,7 +40,8 @@ export async function action({ request }: Route.ActionArgs) {
 
   const formData = await request.formData();
   const intent = formData.get("intent");
-  const redirectTo = session.get("auth_redirect_to") || "/spaces";
+  // 読むときも検査する（`/spaces.data` のような単一フェッチ内部 URL を掴んだ古い Cookie の救済も兼ねる）
+  const redirectTo = safeRedirectTo(session.get("auth_redirect_to"));
 
   // 👥 パターンA：一般ゲストとして進む（参加したかったスペースへ流す）
   if (intent === "guest") {

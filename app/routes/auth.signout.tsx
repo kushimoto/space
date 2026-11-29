@@ -15,15 +15,17 @@ export async function action({ request }: Route.ActionArgs) {
     outcome: "success",
   });
 
-  // セッションを完全に破棄して、トップページ（またはスペース一覧など）にリダイレクト
-  return redirect("/spaces", {
+  // セッションを完全に破棄してランディング（/）へ。
+  // ⚠️ 一覧（/spaces）は X 認証必須（§6.2）なので、ここを /spaces にすると
+  //   ログアウト直後に X 認証へ送り返され、事実上ログアウトできない。
+  return redirect("/", {
     headers: {
       "Set-Cookie": await destroySession(session),
     },
   });
 }
 
-// 万が一、直接URLを叩いてGETアクセスされた場合は一覧に逃がす
+// 万が一、直接URLを叩いてGETアクセスされた場合はランディングへ逃がす（破棄はしない）。
 export async function loader() {
-  return redirect("/spaces");
+  return redirect("/");
 }

@@ -54,6 +54,20 @@ export function rememberClientIp(spaceId: string, identity: string, ip: string |
   clientIps.set(keyOf(spaceId, identity), ip);
 }
 
+/**
+ * 監査ログ用のスペース名を引く。
+ * 入退室ログは webhook 由来でスペース名を持たないため、ここで補う（/admin/logs で
+ * 「どのスペースの入退室か」がスペースIDだけだと追えない）。消えていれば null でログは出す。
+ */
+export async function spaceNameForLog(spaceId: string): Promise<string | null> {
+  try {
+    const space = await db.space.findUnique({ where: { id: spaceId }, select: { name: true } });
+    return space?.name ?? null;
+  } catch {
+    return null; // ログの付加情報なので、失敗しても記録自体は止めない
+  }
+}
+
 async function commit(kind: "join" | "leave", info: PresenceInfo) {
   try {
     await db.spacePresenceEvent.create({
@@ -73,6 +87,7 @@ async function commit(kind: "join" | "leave", info: PresenceInfo) {
   logRoomEvent({
     action: kind === "join" ? "space.join" : "space.leave",
     spaceId: info.spaceId,
+    spaceName: await spaceNameForLog(info.spaceId),
     identity: info.identity,
     username: info.username,
     name: info.name,

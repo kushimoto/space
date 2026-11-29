@@ -76,6 +76,14 @@ model Space {
   // 🎵 選択中のBGMトラック（"maiden" = 乙女の祈り | "konggyo" = コンギョ保留音風）。
   //   bgmStartedAt とセットで意味を持つ。既定は乙女の祈り。
   bgmTrack String @default("maiden")
+  // 🖥 画面配信の枠。部屋全体で常に1人だけが配信できる。
+  //   値 = 配信者の LiveKit identity（= X のユーザーID）。null = 空き。
+  //   ⚠️ ここが唯一の排他点。取得は updateMany({ where: { screenSharerId: null } }) の
+  //     更新件数で判定する（select→update の2段だと同時クリックで2人とも通ってしまう）。
+  //   ⚠️ LiveKit 側の権限（canPublishSources）と対になっている。どちらか一方だけを
+  //     書き換えると「枠は持っているのに配信できない」等のズレになるので、必ず
+  //     utils/screen-share.server.ts の関数を通すこと。
+  screenSharerId String?
   // 終了時点の合計参加人数（延べではなく、参加したユニークな人数）のスナップショット。
   totalParticipants Int @default(0)
   createdAt DateTime @default(now())
@@ -198,6 +206,96 @@ model SmtpConfig {
   fromName    String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+// 🙂 カスタム絵文字（Slack風）。管理者が /admin/emoji で登録し、チャットで :name: と書くと
+//    画像に展開される。画像は DB に直接保存（絵文字前提でアプリ側が 256KB に制限。GIF アニメ可）。
+//    配信は /emoji/:name（公開・長期キャッシュ。URL に ?v=updatedAt を付けて更新を反映）。
+model CustomEmoji {
+  id        String   @id @default(cuid())
+  name      String   @unique // ショートコード（英小文字・数字・_・- の1〜32文字）
+  mime      String // image/png・image/gif・image/webp・image/jpeg（マジックバイトで判定した値）
+  data      Bytes // 画像本体
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// 🙋 カスタム絵文字の登録申請（一般ユーザー → 管理者）。/emoji/request で受け付け、
+//    /admin/emoji で管理者が審査する。ショートコードの最終決定は管理者
+//    （suggestedName はあくまで申請者の希望）。承認時に CustomEmoji を作成して申請行は削除、
+//    却下も削除のみ（申請の履歴は監査ログ側に残る）。
+model CustomEmojiRequest {
+  id            String   @id @default(cuid())
+  suggestedName String? // 申請者の希望ショートコード（任意・形式チェック済み）
+  mime          String // 画像形式（マジックバイトで判定した値）
+  data          Bytes // 画像本体（上限はアプリ側で 256KB）
+  requesterXId  String // 申請者の X ID
+  requesterName String? // 表示用スナップショット
+  createdAt     DateTime @default(now())
+
+  @@index([requesterXId])
+}
+
+// 👀 スペース一覧の訪問記録（訪問者カウンター用。§6.2）。
+//    一覧は X 認証必須なので、記録されるのは必ず認証済みの訪問者。
+//    「人（xId）× JST の暦日」で1行に丸める＝同じ人が何度開いても1人1日1行。
+//      - 直近10分の人数 … lastSeenAt が閾値より後の行を xId で重複排除して数える
+//      - その日の人数   … day が今日（JST）の行数（1行=1人なので count でよい）
+//    ⚠️ xId ＋ 訪問時刻は個人データなので、アクセスログと同じ保存期間で自動削除する（§6.10）。
+model SpaceListVisit {
+  id          String   @id @default(cuid())
+  xId         String // 訪問者の X ユーザーID（ホスト/ゲストを問わない）
+  day         String // JST の暦日 "YYYY-MM-DD"
+  visits      Int      @default(1) // その日の閲覧回数（人数カウントには使わない。参考値）
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+
+  @@unique([xId, day])
+  @@index([lastSeenAt]) // 直近10分の集計用
+  @@index([day]) // 日次カウンター用
+}
+
+// 🛡 ログ保全ホールド（リーガルホールド）。保存期間（§6.10）を過ぎても削除してはならない
+//    期間を指定する。該当期間のログ index と入退室記録は自動削除の対象から除外される。
+//    想定する場面:
+//      - 刑事訴訟法197条3項の通信履歴の保全要請（30日以内。延長で最長60日）
+//      - 情報流通プラットフォーム対処法に基づく発信者情報開示請求・訴訟対応
+//    ⚠️ expiresAt は必須。無期限ホールドを許すと、それが実質的な無期限保存になり
+//      「保存期間を定めて記録する」という前提（電気通信事業法4条・個人情報保護法22条）が崩れる。
+model LogPreservationHold {
+  id               String    @id @default(cuid())
+  reason           String // 例: "◯◯警察署からの保全要請（刑訴197条3項）"
+  kind             String    @default("preservation") // "preservation"(保全要請) | "disclosure"(開示請求) | "other"
+  requestedBy      String? // 要請元（警察署名・裁判所・請求者など）
+  targetFrom       DateTime? // 保全対象期間の開始（null = 最古から）
+  targetTo         DateTime? // 保全対象期間の終了（null = 現在まで）
+  expiresAt        DateTime // ホールドの失効日時（必須）
+  releasedAt       DateTime? // 手動解除した日時（非nullで無効）
+  createdByAdminId String? // 設定した管理者セッションの識別子
+  createdAt        DateTime  @default(now())
+
+  @@index([expiresAt])
+}
+
+// 🧹 保存期間スイープの実行記録。「いつ・何を消したか」を保存期間で消えない場所に残す
+//    （削除の証跡を system ログにだけ書くと、その記録自体が保存期間で消えてしまう）。
+//    何も削除されなかった定期実行は記録しない（no-op で埋めない）。
+model LogRetentionSweep {
+  id              String   @id @default(cuid())
+  at              DateTime @default(now())
+  trigger         String // "scheduled"（毎日の自動実行） | "manual"（管理画面から手動）
+  dryRun          Boolean  @default(false)
+  policyJson      String // 実行時点の保存期間（{"system":30,...}）
+  deletedIndices  String[] // 削除したログ index 名
+  deletedDocs     Int      @default(0) // 削除した index に入っていたドキュメント数の合計
+  heldIndices     String[] // 保全ホールドにより削除しなかった index 名
+  presenceDeleted Int      @default(0) // 削除した入退室記録（SpacePresenceEvent）の件数
+  visitsDeleted   Int      @default(0) // 削除した一覧の訪問記録（SpaceListVisit）の件数
+  ok              Boolean  @default(true)
+  error           String?
+  adminId         String? // 手動実行した管理者セッションの識別子
+
+  @@index([at])
 }
 
 // 🔔 通知フォロー：follower(視聴者) が host(主催者) の公開スペースの通知を受け取る関係。

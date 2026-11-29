@@ -5,6 +5,16 @@
 // サーバー/クライアントで同一の文字列になるようにする。
 // 従来は admin.tsx / admin.logs.tsx / account.tsx / spaces.$id.tsx に個別実装が散在していた。
 
+/**
+ * JST の暦日キー（"YYYY-MM-DD"）。日次カウンターの集計単位に使う。
+ * サーバーのタイムゾーン設定に依存させないため JST=UTC+9 を固定で足して切り出す。
+ */
+export function jstDayKey(value: Date | string | number = new Date()): string {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Date(d.getTime() + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 export function formatJst(
   value: Date | string | null | undefined,
   opts?: { seconds?: boolean }

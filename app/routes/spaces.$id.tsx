@@ -2,11 +2,11 @@ import * as React from "react";
 import { isRouteErrorResponse, useRouteError, data, redirect, useLoaderData, Link, Form, useRevalidator, useSubmit, useFetcher } from "react-router";
 import { getSessionFromRequest } from "~/utils/session.server";
 import { db } from "~/utils/db.server";
-import { logOperation, getClientIp } from "~/utils/log.server";
+import { logOperation, logRoomEvent, getClientIp } from "~/utils/log.server";
+import { claimScreenShare, releaseScreenShare, forceReleaseScreenShare } from "~/utils/screen-share.server";
 import { rememberClientIp } from "~/utils/presence.server";
 import { getRoomService, createJoinToken, createSpyToken } from "~/utils/livekit.server";
 import { LiveKitRoom, RoomAudioRenderer } from "@livekit/components-react";
-import { isbot } from "isbot";
 import {
   SpeakerWaveIcon,
   ArrowLeftIcon,
@@ -23,6 +23,7 @@ import { formatJst } from "~/utils/datetime";
 import {
   ElapsedTimer,
   SpaceEndedStatus,
+  SpacePreview,
   PresenceLog,
   TitleEditor,
   CloseRoomButton,
@@ -33,6 +34,7 @@ import {
 } from "~/components/space/ui";
 import {
   KickHandler,
+  SleepReporter,
   ParticipantRegistrar,
   RoomContextWrapper,
   RoomEventListener,
@@ -43,19 +45,27 @@ import {
   BgmController,
   BgmSync,
   BgmIndicator,
+  ScreenShareController,
+  ScreenShareIndicator,
+  ScreenShareView,
   useReactions,
+  StartListeningButton,
+  AudioPlaybackGuard,
+  BackgroundListeningKeeper,
+  ConnectionWatcher,
 } from "~/components/space/live";
-import { ADMIN_IDENTITY_PREFIX, ADMIN_DISPLAY_NAME } from "~/utils/participants";
+import { ADMIN_IDENTITY_PREFIX, ADMIN_DISPLAY_NAME, isAdminIdentity } from "~/utils/participants";
 import { PRE_JOIN_NOTICE } from "~/content/legal";
 import { SuspendedNotice } from "~/components/suspended-notice";
 import { getSuspensionByXId } from "~/utils/account.server";
-import { playTone, isBgmTrackId, DEFAULT_BGM_TRACK, type BgmTrackId } from "~/components/space/audio";
+import { playTone, stopBackgroundKeepAlive, isBgmTrackId, DEFAULT_BGM_TRACK, type BgmTrackId } from "~/components/space/audio";
 
 // DB の文字列を既知のトラックIDへ丸める（不明値は既定曲に落とす）。
 function toBgmTrackId(v: unknown): BgmTrackId {
   return isBgmTrackId(v) ? v : DEFAULT_BGM_TRACK;
 }
 import type { Route } from "./+types/spaces.$id";
+import { Avatar } from "~/components/avatar";
 
 // --- Loader ---
 export async function loader({ request, params }: Route.LoaderArgs) {
@@ -70,16 +80,48 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   // ここに来ると 404「部屋が見つかりません」になってしまう。一覧へ寄せる。
   if (spaceId === "new") return redirect("/spaces");
 
+  // 🔓 未認証（ログインしていない人・OGP クローラー）には「概要」までを返す。
+  //
+  //   出すもの: タイトル / ホスト / 開催中か / いま何人いるか。
+  //   出さないもの: LiveKit トークン・チャット・参加者一覧・入退室記録・参加申請。
+  //   URL を知っているだけの相手に**参加者の存在**を晒さないための線引きで、`isListed`
+  //   （一覧に載せるか）とは別の話。非公開スペースでも概要は返す＝OGP カードと同じ扱い。
+  //
+  //   ⚠️ ここでは必ず明示 `select` を使うこと。認証済み経路と同じ `include: { accessRequests: true }`
+  //     を流用すると、申請者の X ID・名前が未認証のクライアントへそのまま渡る。
+  //
+  //   🕷️ クローラーも同じ経路でよい（必要なのは <head> の OG タグだけで、payload は共通で足りる）。
   if (!xUser && !isSpy) {
-    // 🕷️ OGPクローラー（X / Discord など）にはログインへリダイレクトせず、
-    // 共有カード（ホストのアイコン＋タイトル）用の最小情報だけを返す
-    if (isbot(request.headers.get("user-agent") ?? "")) {
-      const space = await db.space.findUnique({ where: { id: spaceId }, include: { user: true } });
-      if (!space) throw data("スペースが見つかりません", { status: 404 });
-      return { ogOnly: true as const, suspended: false as const, space, url: request.url };
+    const space = await db.space.findUnique({
+      where: { id: spaceId },
+      select: {
+        id: true, name: true, endedAt: true, createdAt: true, totalParticipants: true,
+        user: { select: { name: true, username: true, profileImageUrl: true } },
+      },
+    });
+    if (!space) throw data("スペースが見つかりません", { status: 404 });
+
+    // 🏁 終了済みは認証済みと同じステータス画面。元から公開してよい情報しか含まない
+    //   （ホスト・タイトル・配信時間・合計参加人数。参加者個人には触れない）。
+    if (space.endedAt) {
+      const durationSec = Math.max(0, Math.floor((space.endedAt.getTime() - space.createdAt.getTime()) / 1000));
+      return {
+        preview: false as const, suspended: false as const, ended: true as const, space,
+        durationSec, totalParticipants: space.totalParticipants, endedAtLabel: formatJst(space.endedAt), url: request.url,
+      };
     }
-    session.set("auth_redirect_to", `/spaces/${spaceId}`);
-    return redirect(`/auth/twitter?redirectTo=/spaces/${spaceId}`);
+
+    // いま何人いるか（管理者の確認入室は数えない＝参加者一覧の扱いと揃える）。
+    // LiveKit が落ちていても概要は出したいので、失敗は null に倒して人数を出さないだけにする。
+    let liveCount: number | null = null;
+    try {
+      const participants = await getRoomService().listParticipants(spaceId);
+      liveCount = participants.filter((p) => !isAdminIdentity(p.identity)).length;
+    } catch {
+      liveCount = null;
+    }
+
+    return { preview: true as const, suspended: false as const, ended: false as const, space, liveCount, url: request.url };
   }
 
   // 🚫 凍結アカウントは入室できない（ホスト・参加者いずれの立場でも。§3.7）。
@@ -87,7 +129,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   if (!isSpy) {
     const suspension = await getSuspensionByXId(xUser!.xId);
     if (suspension?.suspendedAt) {
-      return { ogOnly: false as const, ended: false as const, suspended: true as const, suspendedReason: suspension.suspendedReason };
+      return { preview: false as const, ended: false as const, suspended: true as const, suspendedReason: suspension.suspendedReason };
     }
   }
 
@@ -100,7 +142,18 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     const durationSec = Math.max(0, Math.floor((space.endedAt.getTime() - space.createdAt.getTime()) / 1000));
     // 終了時刻は JST 固定で整形しておく（クライアント整形だとSSRとハイドレーション不一致になるため）。
     const endedAtLabel = formatJst(space.endedAt);
-    return { ogOnly: false as const, suspended: false as const, ended: true as const, space, durationSec, totalParticipants: space.totalParticipants, endedAtLabel, url: request.url };
+    return { preview: false as const, suspended: false as const, ended: true as const, space, durationSec, totalParticipants: space.totalParticipants, endedAtLabel, url: request.url };
+  }
+
+  // 🙂 カスタム絵文字一覧（チャットで :name: を画像に展開するための対応表）。
+  //   src の ?v= は更新日時によるキャッシュバスター（/emoji/:name は immutable 配信）。
+  //   取得失敗でも入室はブロックしない（絵文字は表示上の飾りにすぎない）。
+  let customEmojis: Array<{ name: string; src: string }> = [];
+  try {
+    const rows = await db.customEmoji.findMany({ select: { name: true, updatedAt: true }, orderBy: { name: "asc" } });
+    customEmojis = rows.map((e) => ({ name: e.name, src: `/emoji/${e.name}?v=${e.updatedAt.getTime()}` }));
+  } catch (e) {
+    console.error("[customEmoji] 取得に失敗（入室は継続）", e);
   }
 
   // 入退室記録（表示用）。LiveKit webhook が確定・保存した権威データを読む。
@@ -120,8 +173,8 @@ export async function loader({ request, params }: Route.LoaderArgs) {
     const spyUser = { xId: `${ADMIN_IDENTITY_PREFIX}${adminId}`, name: ADMIN_DISPLAY_NAME, username: "admin", profileImageUrl: "" };
     const token = await createSpyToken({ roomId: spaceId, identity: spyUser.xId, name: spyUser.name });
     return {
-      ogOnly: false as const, suspended: false as const, ended: false as const, space, livekitUrl: process.env.LIVEKIT_WS_URL!, token,
-      currentUser: spyUser, myAccess: undefined, url: request.url, isFollowingHost: false, requiresApproval: false, isSpy: true as const, presenceEvents,
+      preview: false as const, suspended: false as const, ended: false as const, space, livekitUrl: process.env.LIVEKIT_WS_URL!, token,
+      currentUser: spyUser, myAccess: undefined, url: request.url, isFollowingHost: false, requiresApproval: false, isSpy: true as const, presenceEvents, customEmojis,
       // 🎵 BGM 状態（サーバが唯一の真実）。serverNowMs はクライアント時計の補正（再生位置の同期）に使う。
       bgmStartedAtMs: space.bgmStartedAt?.getTime() ?? null, bgmTrackId: toBgmTrackId(space.bgmTrack), serverNowMs: Date.now(),
     };
@@ -194,7 +247,7 @@ export async function loader({ request, params }: Route.LoaderArgs) {
   }
 
   return {
-    ogOnly: false as const, suspended: false as const, ended: false as const, space, livekitUrl: process.env.LIVEKIT_WS_URL!, token, currentUser: xUser, myAccess, url: request.url, isFollowingHost, requiresApproval, isSpy: false as const, presenceEvents,
+    preview: false as const, suspended: false as const, ended: false as const, space, livekitUrl: process.env.LIVEKIT_WS_URL!, token, currentUser: xUser, myAccess, url: request.url, isFollowingHost, requiresApproval, isSpy: false as const, presenceEvents, customEmojis,
     // 🎵 BGM 状態（サーバが唯一の真実）。serverNowMs はクライアント時計の補正（再生位置の同期）に使う。
     bgmStartedAtMs: space.bgmStartedAt?.getTime() ?? null, bgmTrackId: toBgmTrackId(space.bgmTrack), serverNowMs: Date.now(),
   };
@@ -270,24 +323,70 @@ export async function action({ request, params }: Route.ActionArgs) {
 
   // 🎵 BGM の開始/停止。状態はサーバ（Space.bgmStartedAt）が唯一の真実として持ち、
   //   各クライアントは loader の再検証（約5秒周期）で追従する（BgmSync 参照）。
-  //   開始はホストのみ。停止は「誰かが話し始めたら自動 OFF」を話者自身の端末が反映するため、
-  //   入室資格のある参加者にも許可する（悪用されても止まるだけで、ホストが流し直せる）。
+  //   ここが持つのは「ホストが流しているか」という意思だけ。会話中の中断は各端末が手元で
+  //   行い（useBgmSuspended）サーバへは送らないので、開始・停止ともホスト専用でよい。
+  //   ※ かつては「誰かが話し始めたら自動 OFF」を話者の端末がここへ反映していたため参加者にも
+  //     停止を許していたが、それでは全員がミュートに戻っても再開できないので手元の中断へ移した。
   if (intent === "bgm-start" || intent === "bgm-stop") {
-    const space = await db.space.findUnique({ where: { id: spaceId }, include: { user: true, accessRequests: true } });
+    const space = await db.space.findUnique({ where: { id: spaceId }, include: { user: true } });
     if (!space) return data({ error: "スペースが見つかりません" }, { status: 404 });
     if (space.endedAt) return data({ error: "終了済みのスペースです" }, { status: 400 });
     const isHost = space.user.xId === xUser.xId;
+    if (!isHost) return data({ error: "ホストのみ操作できます" }, { status: 403 });
     if (intent === "bgm-start") {
-      if (!isHost) return data({ error: "ホストのみ操作できます" }, { status: 403 });
       const track = toBgmTrackId(formData.get("track"));
       await db.space.update({ where: { id: spaceId }, data: { bgmStartedAt: new Date(), bgmTrack: track } });
     } else {
-      const myAccess = space.accessRequests.find((r) => r.userId === xUser.xId);
-      const canStop = isHost || myAccess?.status === "APPROVED" || !space.isApprovalRequired;
-      if (!canStop) return data({ error: "権限がありません" }, { status: 403 });
       await db.space.update({ where: { id: spaceId }, data: { bgmStartedAt: null } });
     }
     return null;
+  }
+
+  // 🖥 画面配信の枠の取得／返却。部屋全体で同時に1人だけ。
+  //
+  //   claim  : 枠を取り、LiveKit の publish 権限に SCREEN_SHARE を足す。これを通らないと
+  //            クライアントが何をしても LiveKit 側で公開が拒否される（＝ここが唯一の入口）。
+  //   release: 自分の枠を返す。ホストは userId 指定で他人の枠を強制解除できる。
+  //
+  //   ⚠️ 入室できない相手には枠を渡さない。DENIED / 承認待ちの人が枠だけ取って他の人を
+  //     締め出せてしまうため、入室可否を loader と同じ条件で確かめてから claim する。
+  if (intent === "claim-screen-share" || intent === "release-screen-share") {
+    const space = await db.space.findUnique({ where: { id: spaceId }, include: { user: true } });
+    if (!space) return data({ error: "スペースが見つかりません" }, { status: 404 });
+    if (space.endedAt) return data({ error: "終了済みのスペースです" }, { status: 400 });
+    const isHost = space.user.xId === xUser.xId;
+
+    if (intent === "release-screen-share") {
+      // ホストは配信者を指定して強制解除できる。指定なしは「自分の枠を返す」。
+      const targetId = formData.get("userId");
+      if (typeof targetId === "string" && targetId && targetId !== xUser.xId) {
+        if (!isHost) return data({ error: "ホストのみ操作できます" }, { status: 403 });
+        const holder = await forceReleaseScreenShare(spaceId);
+        if (holder) logRoomEvent({ action: "space.screen-share-force-release", spaceId, identity: holder });
+        return { ok: true, intent: "release-screen-share" as const };
+      }
+      await releaseScreenShare(spaceId, xUser.xId);
+      logRoomEvent({ action: "space.screen-share-release", spaceId, identity: xUser.xId, username: xUser.username, name: xUser.name });
+      return { ok: true, intent: "release-screen-share" as const };
+    }
+
+    // 入室できている非ホストは必ず APPROVED になっている（承認制 OFF でフォロー済みの人は
+    // loader が APPROVED へ昇格させる）。よって APPROVED 以外は入室していない＝枠を渡さない。
+    if (!isHost) {
+      const access = await db.spaceAccess.findUnique({ where: { spaceId_userId: { spaceId, userId: xUser.xId } } });
+      if (access?.status !== "APPROVED") return data({ error: "入室が許可されていません" }, { status: 403 });
+    }
+
+    const result = await claimScreenShare(spaceId, xUser.xId);
+    if (!result.ok) {
+      const message =
+        result.reason === "taken" ? "ほかの人が画面を配信中です"
+        : result.reason === "ended" ? "終了済みのスペースです"
+        : "配信を開始できませんでした。入室し直してからもう一度お試しください。";
+      return data({ error: message }, { status: result.reason === "taken" ? 409 : 400 });
+    }
+    logRoomEvent({ action: "space.screen-share-claim", spaceId, identity: xUser.xId, username: xUser.username, name: xUser.name });
+    return { ok: true, intent: "claim-screen-share" as const };
   }
 
   // 1. 承認制切り替え
@@ -519,13 +618,10 @@ export default function SpaceDetail() {
   // 🚫 凍結アカウント（§3.7）
   if (loaderData.suspended) return <SuspendedNotice reason={loaderData.suspendedReason} />;
 
-  // 🕷️ OGPクローラー向けの最小レンダリング（JSは実行されず、必要なのは<head>のOGタグのみ）
-  if (loaderData.ogOnly) {
-    return (
-      <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center p-6 text-center">
-        <p className="text-slate-400 text-sm">このスペースに参加するにはログインが必要です。</p>
-      </div>
-    );
+  // 🔓 未認証（＋OGPクローラー）向けの概要画面。クローラーに必要なのは <head> の OG タグだけだが、
+  //   人間にはそのまま参加導線として使える画面を出す。
+  if (loaderData.preview) {
+    return <SpacePreview space={loaderData.space} liveCount={loaderData.liveCount} />;
   }
 
   // 🏁 終了済みスペースはステータス画面を表示
@@ -536,12 +632,18 @@ export default function SpaceDetail() {
   return <SpaceLive />;
 }
 
+// ⚠️ Room オプションに webAudioMix（WebAudio 経由の音声ミックス）を入れてはいけない。
+// 一度ブースト用に有効化したところ、マイクON参加者のスピーカー出力が Chrome の
+// エコーキャンセラ（AEC）の参照から外れ（AEC は media 要素の再生音しか見ない）、
+// 全員にエコーが返る事案が起きた。音量調整はすべて audio 要素の volume で行う
+// （live.tsx の useSpeakerVolumes。上限は要素の volume と同じ 100%）。
+
 function SpaceLive() {
   const loaderData = useLoaderData<typeof loader>();
   // 親（SpaceDetail）で分岐済み。ここでの絞り込みは型のためで、実際には常に false。
-  if (loaderData.suspended || loaderData.ogOnly || loaderData.ended) return null;
+  if (loaderData.suspended || loaderData.preview || loaderData.ended) return null;
 
-  const { space, livekitUrl, token, currentUser, myAccess, isFollowingHost, requiresApproval, isSpy, presenceEvents } = loaderData;
+  const { space, livekitUrl, token, currentUser, myAccess, isFollowingHost, requiresApproval, isSpy, presenceEvents, customEmojis } = loaderData;
 
   // LiveKitのトークンはクライアント側で固定する。
   // loaderは5秒ごとの revalidate 都度に新しいJWT(iat/expが異なる=文字列が変わる)を発行するため、
@@ -622,14 +724,18 @@ function SpaceLive() {
     prevMyAccessRef.current = myAccess;
   }, [myAccess, requiresApproval, currentUser.xId, space.user.xId, showAlert]);
 
-  // LiveKit 切断時の遷移。切断理由（終了 or 強制退出/回線断）はデータメッセージのタイミングに
+  // LiveKit 切断時の扱い。切断理由（終了 or 強制退出/回線断）はデータメッセージのタイミングに
   // 頼らず、サーバ状態の再検証で判定する。
   //  - ホストが閉じた場合: サーバで endedAt が確定 → 再検証で loaderData.ended=true になり、
-  //    親(SpaceDetail)がステータス画面へ差し替える（このコンポーネントはアンマウントされ、
-  //    下の /spaces リダイレクトは発火しない）。
-  //  - 強制退出: 上の effect が退出モーダルを表示する。ここでは自動遷移せず（kickNotifiedRef）、
+  //    親(SpaceDetail)がステータス画面へ差し替える（このコンポーネントはアンマウントされる）。
+  //  - 強制退出: 上の effect が退出モーダルを表示する（kickNotifiedRef）。
   //    モーダルの「一覧へ戻る」で /spaces へ遷移させる。
-  //  - それ以外（回線断など）: 再検証しても終了にならないため一覧へ戻す。
+  //  - それ以外（回線断など）: この画面のまま再接続する。
+  //    ⚠️ かつては一覧へ飛ばしていたが、スマホをスリープさせると LiveKit の再接続が尽きて
+  //       "disconnected" になることがあり、起こしたときには部屋から出ている＝音が聞こえない
+  //       状態になっていた。回線断は退出ではないので、部屋に留まって繋ぎ直す。
+  //  - reconnect.nonce は LiveKitRoom の key に混ぜてあり、増やすと Room を作り直して再接続する。
+  const [reconnect, setReconnect] = React.useState({ nonce: 0, lost: false, tries: 0 });
   const disconnectedRef = React.useRef(false);
   const handleRoomDisconnected = React.useCallback(() => {
     if (disconnectedRef.current) return;
@@ -637,10 +743,65 @@ function SpaceLive() {
     revalidator.revalidate();
   }, [revalidator]);
   React.useEffect(() => {
-    if (disconnectedRef.current && revalidator.state === "idle" && !kickNotifiedRef.current) {
-      window.location.href = "/spaces";
-    }
+    if (!disconnectedRef.current || revalidator.state !== "idle" || kickNotifiedRef.current) return;
+    setReconnect((r) => (r.lost ? r : { ...r, lost: true }));
   }, [revalidator.state]);
+
+  // 再接続の実行。固定していた JWT は期限切れの可能性があるので、最新の loader 値へ差し替える。
+  const retryConnect = React.useCallback(() => {
+    disconnectedRef.current = false;
+    if (token) tokenRef.current = token;
+    setReconnect((r) => ({ nonce: r.nonce + 1, lost: false, tries: r.tries + 1 }));
+  }, [token]);
+
+  // 自動リトライは3回まで（2秒間隔）。画面が消えている間は試さず、復帰したときに再開する
+  // （バックグラウンドでは connect が通らないことが多く、回数だけ無駄に使う）。
+  React.useEffect(() => {
+    if (!reconnect.lost || reconnect.tries >= 3) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      if (timer || document.visibilityState !== "visible") return;
+      timer = setTimeout(retryConnect, 2000);
+    };
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [reconnect.lost, reconnect.tries, retryConnect]);
+
+  // 繋がったら自動リトライの回数を戻す（次に切れたときも自動で3回試せるように）。
+  // 現在繋がっているかは onError の判定にも使うので ref にも控える。
+  const connectedRef = React.useRef(false);
+  const handleConnectedChange = React.useCallback((connected: boolean) => {
+    connectedRef.current = connected;
+    if (!connected) return;
+    setReconnect((r) => (r.tries === 0 && !r.lost ? r : { ...r, tries: 0, lost: false }));
+  }, []);
+
+  // 接続の「試行そのもの」が失敗したとき（回線が戻っていない・JWT 期限切れなど）。
+  // useLiveKitRoom は room.connect() の reject を onError でしか知らせず、繋がる前の失敗では
+  // "disconnected" イベントが流れない。これを拾わないと lost が false のままになり、
+  // 自動リトライの連鎖が1回で止まって告知バナーも消える＝無音のまま復帰手段が無くなる。
+  // onError はトラック公開の失敗でも呼ばれるため、接続できているときは無視する。
+  const handleRoomError = React.useCallback(() => {
+    if (connectedRef.current || kickNotifiedRef.current) return;
+    setReconnect((r) => (r.lost ? r : { ...r, lost: true }));
+  }, []);
+
+  // 📱 バックグラウンド聴取のキープアライブの後片付け。LiveKitRoom の内側ではなくここで止めるのは、
+  // 再接続で key を進めるとサブツリーが作り直されるため（内側で止めると再接続の度にキープアライブが
+  // 消え、開始はユーザー操作の中だけなので張り直せない）。この画面を離れるときだけ止めたい。
+  React.useEffect(() => () => stopBackgroundKeepAlive(), []);
+
+  // 復帰時（スリープ明け・タブ切り替え）は 5 秒周期の再検証を待たずに状態を取り直す。
+  // バックグラウンドでは setInterval が間引かれるため、戻った直後の表示が古いままになる。
+  React.useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === "visible") revalidator.revalidate(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [revalidator]);
 
   React.useEffect(() => { messagesRef.current = messages; }, [messages]);
 
@@ -791,34 +952,6 @@ function SpaceLive() {
           onDismiss={() => dismissNudge(nudges[0].userId)}
         />
       )}
-      {!isAudioStarted && (
-        <div className="fixed inset-0 bg-slate-900/90 z-50 flex items-center justify-center p-6 text-center">
-          <div className="bg-slate-800 p-6 sm:p-8 rounded-2xl border border-slate-700 shadow-2xl w-full max-w-md">
-            <h2 className="text-xl font-bold mb-4">準備完了</h2>
-
-            {/* 📜 入室前の告知。ゲストは登録時の同意チェックを通らないため、
-                規約の要点（記録の禁止・運営者の確認入室）に触れる確実な機会をここで作る。 */}
-            <div className="text-left text-xs text-slate-300 leading-relaxed bg-slate-900/60 border border-slate-700 rounded-lg p-3 mb-5 space-y-1.5">
-              <p className="flex items-start gap-1.5">
-                <NoSymbolIcon className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" aria-hidden="true" />
-                <span>{PRE_JOIN_NOTICE.recording}</span>
-              </p>
-              <p className="flex items-start gap-1.5">
-                <EyeIcon className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
-                <span>{PRE_JOIN_NOTICE.monitoring}</span>
-              </p>
-              <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-700/70">
-                <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-indigo-400 hover:underline">利用規約</Link>
-                {" ・ "}
-                <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-indigo-400 hover:underline">プライバシーポリシー</Link>
-                <span className="block mt-0.5">{PRE_JOIN_NOTICE.consent}</span>
-              </p>
-            </div>
-
-            <button onClick={() => setIsAudioStarted(true)} className="w-full inline-flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-500 py-4 rounded-xl font-bold transition-all text-lg"><SpeakerWaveIcon className="w-6 h-6 shrink-0" aria-hidden="true" />音声を聞く</button>
-          </div>
-        </div>
-      )}
       <div className="max-w-4xl mx-auto space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
           <Link to={isSpy ? "/admin" : "/spaces"} className="inline-flex items-center gap-1 shrink-0 text-slate-400 hover:text-indigo-400"><ArrowLeftIcon className="w-4 h-4 shrink-0" aria-hidden="true" />{isSpy ? "管理画面" : "一覧"}</Link>
@@ -841,8 +974,68 @@ function SpaceLive() {
           </div>
         )}
 
-        <LiveKitRoom key={isAuthorized ? "authorized" : "unauthorized"} video={false} audio={false} token={stableToken} serverUrl={livekitUrl} connect={!!stableToken && isAuthorized} className="bg-slate-800/60 border border-slate-700 rounded-xl p-4 sm:p-6 flex flex-col">
+        {/* 🖥 dynacast＝誰も見ていない simulcast の段の送出を止めさせる（映像だけの仕組みで音声には無関係）。
+            画面配信は3段（540p/720p/1080p）流しているので、これが無いとホストは常に全段ぶんを
+            上げ続けることになる。視聴者が全員原寸で見ているなら下の段は止まる。
+            ⚠️ options はインラインで良い。useLiveKitRoom の依存は JSON.stringify した文字列なので、
+               毎回の再生成にはならない（オブジェクトの同一性では比較されない）。
+            ⚠️ adaptiveStream は入れないこと。表示サイズで勝手に段を落とす仕組みで、画面配信は
+               小さい枠でも文字を読ませたいので有害。 */}
+        <LiveKitRoom key={`${isAuthorized ? "authorized" : "unauthorized"}-${reconnect.nonce}`} options={{ dynacast: true }} video={false} audio={false} token={stableToken} serverUrl={livekitUrl} connect={!!stableToken && isAuthorized} onError={handleRoomError} className="bg-slate-800/60 border border-slate-700 rounded-xl p-4 sm:p-6 flex flex-col">
+          {/* 🔈 入室オーバーレイ（fixed なので置き場所による見た目の差はない）。
+              LiveKitRoom の内側に置くのは、「音声を聞く」クリックの中で room.startAudio() を
+              呼ぶため（自動再生ブロックの解錠はユーザー操作の中で行うのが最も確実）。 */}
+          {!isAudioStarted && (
+            <div className="fixed inset-0 bg-slate-900/90 z-50 flex items-center justify-center p-6 text-center">
+              <div className="bg-slate-800 p-6 sm:p-8 rounded-2xl border border-slate-700 shadow-2xl w-full max-w-md">
+                <h2 className="text-xl font-bold mb-4">準備完了</h2>
+
+                {/* 📜 入室前の告知。ゲストは登録時の同意チェックを通らないため、
+                    規約の要点（記録の禁止・運営者の確認入室）に触れる確実な機会をここで作る。 */}
+                <div className="text-left text-xs text-slate-300 leading-relaxed bg-slate-900/60 border border-slate-700 rounded-lg p-3 mb-5 space-y-1.5">
+                  <p className="flex items-start gap-1.5">
+                    <NoSymbolIcon className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" aria-hidden="true" />
+                    <span>{PRE_JOIN_NOTICE.recording}</span>
+                  </p>
+                  <p className="flex items-start gap-1.5">
+                    <EyeIcon className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
+                    <span>{PRE_JOIN_NOTICE.monitoring}</span>
+                  </p>
+                  <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-700/70">
+                    <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-indigo-400 hover:underline">利用規約</Link>
+                    {" ・ "}
+                    <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-indigo-400 hover:underline">プライバシーポリシー</Link>
+                    <span className="block mt-0.5">{PRE_JOIN_NOTICE.consent}</span>
+                  </p>
+                </div>
+
+                <StartListeningButton onStarted={() => setIsAudioStarted(true)} title={space.name} />
+              </div>
+            </div>
+          )}
+          {/* 🔇 再生ブロック時の復帰導線（開始後に無音へ落ちた場合のみ表示） */}
+          <AudioPlaybackGuard started={isAudioStarted} />
+          {/* 📱 スリープ・バックグラウンド聴取対策（セッション種別の追従・復帰時の鳴らし直し・後片付け） */}
+          <BackgroundListeningKeeper />
           <KickHandler onDisconnected={handleRoomDisconnected} />
+          {/* 😴 画面から離れたら全員の一覧に💤を出す（接続が生きている間だけ） */}
+          <SleepReporter />
+          <ConnectionWatcher onConnectedChange={handleConnectedChange} />
+
+          {/* 🔌 回線断の告知。自動で繋ぎ直し、3回失敗したら手動ボタンに切り替える。
+              退出（一覧へ遷移）はしない：スリープ明けにこの画面へ戻れば音が復帰する。 */}
+          {reconnect.lost && (
+            <div role="status" className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 bg-amber-950/90 border border-amber-700 text-amber-100 text-xs font-bold px-4 py-3 rounded-full shadow-2xl">
+              {reconnect.tries >= 3 ? (
+                <>
+                  <span>接続が切れました</span>
+                  <button type="button" onClick={retryConnect} className="bg-amber-600 hover:bg-amber-500 text-white px-3 py-1.5 rounded-full transition-colors">再接続する</button>
+                </>
+              ) : (
+                <span className="animate-pulse">接続が切れました。再接続しています…</span>
+              )}
+            </div>
+          )}
           {/* 管理者は参加者として記録しない（合計参加人数に計上しない） */}
           {!isSpy && <ParticipantRegistrar />}
           <RoomEventListener setMessages={setMessages} messagesRef={messagesRef} showReaction={showReaction} setToasts={setToasts} />
@@ -855,10 +1048,13 @@ function SpaceLive() {
           <div className="flex flex-col gap-4 mb-6">
             <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-start">
               <div className="flex-1 min-w-0">
-                <span className="inline-flex items-center gap-2 max-w-full">
+                {/* LIVE・BGM・画面配信のバッジ。狭い画面で3つ並ぶと収まらないので折り返す。 */}
+                <span className="inline-flex flex-wrap items-center gap-1.5 max-w-full">
                   <span className="shrink-0 text-[10px] font-bold uppercase text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">● LIVE</span>
                   {/* 🎵 BGM再生中の表示（ホスト以外の参加者もここで気付ける） */}
                   <BgmIndicator startedAtMs={loaderData.bgmStartedAtMs} trackId={loaderData.bgmTrackId} />
+                  {/* 🖥 画面配信中の表示（映像を畳んでいても気付ける） */}
+                  <ScreenShareIndicator />
                 </span>
                 {currentUser.xId === space.user.xId ? (
                   <TitleEditor currentName={space.name} fetcher={titleFetcher} saved={titleSaved} />
@@ -960,7 +1156,7 @@ function SpaceLive() {
                   {space.accessRequests.map(req => (
                     <div key={req.userId} className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2 text-sm mb-2 p-2 bg-slate-700/30 rounded">
                       <div className="flex items-center gap-2 min-w-0">
-                        <img src={req.profileImageUrl || "/default-avatar.svg"} className="w-6 h-6 rounded-full shrink-0" alt="" />
+                        <Avatar src={req.profileImageUrl} className="w-6 h-6 rounded-full shrink-0" />
                         <span className="truncate">{req.userName || req.userId}</span>
                         <span className={`shrink-0 text-[9px] px-1.5 rounded ${req.status === 'APPROVED' ? 'bg-emerald-900 text-emerald-300' : req.status === 'DENIED' ? 'bg-rose-900 text-rose-300' : 'bg-amber-900 text-amber-300'}`}>
                           {req.status === 'APPROVED' ? '承認済み' : req.status === 'DENIED' ? '拒否' : '申請中'}
@@ -990,6 +1186,18 @@ function SpaceLive() {
             )}
           </div>
           
+          {/* 🖥 画面配信（誰かが流しているときだけ現れる）。参加者一覧より上＝この画面の主役の位置に置く。 */}
+          <ScreenShareView />
+
+          {/* 🖥 画面配信の操作（ホスト限定ではなく参加者全員に出す。枠は部屋で1つ）。
+              管理者の確認入室は聴取専用なので出さない（トークンに publish 権限が無く、
+              枠を取っても配信できないため、押せるボタンを見せるほうが不親切になる）。 */}
+          {!isSpy && (
+            <div className="mb-6 bg-slate-800 p-4 rounded-lg border border-slate-700">
+              <ScreenShareController isHost={currentUser.xId === space.user.xId} />
+            </div>
+          )}
+
           <div className="flex-1"><h2 className="text-sm font-semibold text-slate-300 mb-4">参加者</h2><ParticipantList reactions={reactions} spy={isSpy} space={space} /></div>
 
           <div className="mt-4 border-t border-slate-700 py-3">
@@ -1005,7 +1213,7 @@ function SpaceLive() {
           </div>
           <div className="pt-4 border-t border-slate-700 flex flex-col gap-4">
             {!isSpy && <ReactionController showReaction={showReaction} />}
-            <RoomContextWrapper setMessages={setMessages} messages={messages} spy={isSpy} />
+            <RoomContextWrapper setMessages={setMessages} messages={messages} spy={isSpy} customEmojis={customEmojis} />
             {/* チャットの下：入退室記録（LiveKit webhook が確定した DB データを loader 経由で描画）。 */}
             <PresenceLog events={presenceEvents} />
           </div>

@@ -18,6 +18,12 @@ import {
   UserIcon,
   MapPinIcon,
   ClockIcon,
+  ArrowRightOnRectangleIcon,
+  ArrowLeftOnRectangleIcon,
+  KeyIcon,
+  BoltIcon,
+  SpeakerWaveIcon,
+  TagIcon,
 } from "@heroicons/react/24/outline";
 import { getSessionFromRequest } from "~/utils/session.server";
 import { searchLogs, logHealth, type LogType } from "~/utils/log.server";
@@ -52,6 +58,10 @@ export async function loader({ request }: Route.LoaderArgs) {
     q: p.get("q") || undefined,
     ip: p.get("ip") || undefined,
     account: p.get("account") || undefined,
+    // 操作種別。カンマ区切りの複数指定と末尾 * の前方一致に対応（§6.8。入退室だけを見る用途）。
+    action: p.get("action") || undefined,
+    // 対象（スペースID）。行の「このスペース」リンクから渡ってくる。
+    target: p.get("target") || undefined,
     outcome: p.get("outcome") || undefined,
     level: p.get("level") || undefined,
     from: jstLocalToIso(p.get("from")),
@@ -73,6 +83,8 @@ export async function loader({ request }: Route.LoaderArgs) {
       q: p.get("q") || "",
       ip: p.get("ip") || "",
       account: p.get("account") || "",
+      action: p.get("action") || "",
+      target: p.get("target") || "",
       outcome: p.get("outcome") || "",
       level: p.get("level") || "",
       from: p.get("from") || "",
@@ -110,6 +122,13 @@ export default function AdminLogs() {
           <div className="flex flex-wrap items-center gap-3">
             <HealthBadge health={health} />
             <Link
+              to="/admin/retention"
+              className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors shrink-0"
+            >
+              <ClockIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+              保存期間
+            </Link>
+            <Link
               to="/admin"
               className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors shrink-0"
             >
@@ -118,6 +137,12 @@ export default function AdminLogs() {
             </Link>
           </div>
         </div>
+
+        {/* よく使う絞り込み（プリセット）。
+            入退室記録のように「特定の操作だけを追う」用途は、action を手で打たせるより
+            ワンクリックで出せるほうが速い。IP・アカウント・期間の絞り込みは維持したまま
+            種別と操作だけを差し替える（＝あるユーザーの入退室だけを見る、が1クリックで済む）。 */}
+        <PresetBar />
 
         {/* フィルタ */}
         <Form method="get" className="bg-slate-800 border border-slate-700 rounded-xl p-4 space-y-3">
@@ -134,6 +159,27 @@ export default function AdminLogs() {
                 <option value="access">アクセス</option>
               </select>
             </Field>
+            <Field label="操作 (action)">
+              <input
+                name="action"
+                defaultValue={values.action}
+                list="log-action-presets"
+                placeholder="例: space.join,space.leave / auth.*"
+                className={inputCls}
+              />
+              <datalist id="log-action-presets">
+                <option value="space.join,space.leave">入退室（入室・退室）</option>
+                <option value="space.join">入室のみ</option>
+                <option value="space.leave">退室のみ</option>
+                <option value="space.room-started">スペース開始（LiveKit ルーム生成）</option>
+                <option value="space.room-finished">スペース終了</option>
+                <option value="space.*">スペース操作すべて</option>
+                <option value="auth.*">認証すべて</option>
+                <option value="admin.*">管理操作すべて</option>
+                <option value="emoji.*">絵文字関連すべて</option>
+              </datalist>
+              <span className="text-[10px] text-slate-500">カンマ区切りで複数指定、末尾 * で前方一致。</span>
+            </Field>
             <Field label="キーワード（本文/UA/パス等）">
               <input name="q" defaultValue={values.q} placeholder="例: login, /spaces" className={inputCls} />
             </Field>
@@ -142,6 +188,9 @@ export default function AdminLogs() {
             </Field>
             <Field label="アカウント（xId / username / userId）">
               <input name="account" defaultValue={values.account} placeholder="例: kusshie" className={inputCls} />
+            </Field>
+            <Field label="対象スペースID">
+              <input name="target" defaultValue={values.target} placeholder="行の「このスペース」から設定されます" className={inputCls} />
             </Field>
             <Field label="結果 (operation)">
               <select name="outcome" defaultValue={values.outcome} className={selectCls}>
@@ -236,6 +285,75 @@ const inputCls =
 const selectCls =
   "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:ring-2 focus:ring-indigo-500";
 
+/** プリセット定義。null を渡したキーは現在の絞り込みから外す。 */
+const PRESETS: Array<{ label: string; Icon: typeof ArrowRightOnRectangleIcon; patch: Record<string, string | null> }> = [
+  {
+    label: "入退室",
+    Icon: ArrowRightOnRectangleIcon,
+    patch: { type: "operation", action: "space.join,space.leave", level: null, outcome: null },
+  },
+  {
+    label: "入退室＋開始終了",
+    Icon: ArrowRightOnRectangleIcon,
+    patch: {
+      type: "operation",
+      action: "space.join,space.leave,space.room-started,space.room-finished",
+      level: null,
+      outcome: null,
+    },
+  },
+  { label: "認証", Icon: KeyIcon, patch: { type: "operation", action: "auth.*", level: null, outcome: null } },
+  { label: "管理操作", Icon: ShieldExclamationIcon, patch: { type: "operation", action: "admin.*", level: null, outcome: null } },
+  { label: "拒否された操作", Icon: NoSymbolIcon, patch: { type: "operation", action: null, outcome: "denied", level: null } },
+  { label: "エラー", Icon: ExclamationTriangleIcon, patch: { type: "system", level: "error", action: null, outcome: null } },
+];
+
+function PresetBar() {
+  const [params] = useSearchParams();
+
+  const buildLink = (patch: Record<string, string | null>) => {
+    const next = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v == null) next.delete(k);
+      else next.set(k, v);
+    }
+    next.delete("page"); // 絞り込みを変えたら1ページ目から
+    const qs = next.toString();
+    return qs ? `?${qs}` : "/admin/logs";
+  };
+
+  const isActive = (patch: Record<string, string | null>) =>
+    Object.entries(patch).every(([k, v]) => (v == null ? !params.get(k) : params.get(k) === v));
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <span className="text-[11px] text-slate-500 inline-flex items-center gap-1 shrink-0">
+        <BoltIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        よく使う絞り込み
+      </span>
+      {PRESETS.map((p) => {
+        const active = isActive(p.patch);
+        const Icon = p.Icon;
+        return (
+          <Link
+            key={p.label}
+            to={buildLink(p.patch)}
+            aria-current={active ? "true" : undefined}
+            className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+              active
+                ? "border-indigo-500 bg-indigo-600/30 text-indigo-200"
+                : "border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300"
+            }`}
+          >
+            <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            {p.label}
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
+
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block space-y-1">
@@ -297,6 +415,60 @@ function OutcomeBadge({ outcome }: { outcome?: string }) {
   );
 }
 
+// 入退室（webhook 由来の room イベント）は生の action だけだと目で追いにくいので、
+// 日本語ラベル＋色付きバッジを添える（一覧をスクロールして拾うのが主な使い方のため）。
+const ROOM_EVENT_BADGE: Record<string, { label: string; cls: string; Icon: typeof ArrowRightOnRectangleIcon }> = {
+  "space.join": { label: "入室", cls: "border-emerald-700 bg-emerald-900/40 text-emerald-300", Icon: ArrowRightOnRectangleIcon },
+  "space.leave": { label: "退室", cls: "border-slate-600 bg-slate-700/40 text-slate-300", Icon: ArrowLeftOnRectangleIcon },
+  "space.room-started": { label: "スペース開始", cls: "border-sky-800 bg-sky-900/30 text-sky-300", Icon: BoltIcon },
+  "space.room-finished": { label: "スペース終了", cls: "border-amber-800 bg-amber-900/30 text-amber-300", Icon: NoSymbolIcon },
+};
+
+function RoomEventBadge({ action }: { action?: string }) {
+  const m = action ? ROOM_EVENT_BADGE[action] : undefined;
+  if (!m) return null;
+  const Icon = m.Icon;
+  return (
+    <span className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${m.cls}`}>
+      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      {m.label}
+    </span>
+  );
+}
+
+/**
+ * 操作対象のチップ。スペースなら「そのスペースの入退室」へのリンクにする。
+ * 入退室ログは webhook 由来でスペースIDしか持たないことがあるため、名前が無ければIDの先頭8桁を出す
+ * （生データを開かずに「どのスペースの話か」が分かるようにする）。
+ */
+function TargetChip({ target }: { target?: { type?: string; id?: string | null; name?: string | null } | null }) {
+  if (!target || (!target.id && !target.name)) return null;
+  const label = target.name || (target.id ? `ID:${target.id.slice(0, 8)}…` : "");
+
+  if (target.type === "space" && target.id) {
+    const qs = new URLSearchParams({ type: "operation", action: "space.join,space.leave", target: target.id });
+    return (
+      <Link
+        to={`/admin/logs?${qs.toString()}`}
+        title={`このスペースの入退室だけを表示（${target.id}）`}
+        className="inline-flex items-center gap-1 min-w-0 text-slate-300 hover:text-indigo-300 underline decoration-dotted decoration-slate-600"
+      >
+        <SpeakerWaveIcon className="w-3.5 h-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+        <span className="truncate max-w-[14rem]">{label}</span>
+      </Link>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 min-w-0 text-slate-400" title={target.id ?? undefined}>
+      <TagIcon className="w-3.5 h-3.5 shrink-0 text-slate-500" aria-hidden="true" />
+      <span className="truncate max-w-[14rem]">
+        {target.type ? `${target.type}: ` : ""}
+        {label}
+      </span>
+    </span>
+  );
+}
+
 function LogRow({ source }: { source: Record<string, any> }) {
   const type = source.type as string;
   const actor = source.actor ?? {};
@@ -321,6 +493,7 @@ function LogRow({ source }: { source: Record<string, any> }) {
     <li className="bg-slate-800 border border-slate-700 rounded-xl p-3 sm:p-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <TypeBadge type={type} />
+        {type === "operation" && <RoomEventBadge action={source.action} />}
         <span className="font-mono text-sm text-slate-100 break-all min-w-0">{headline}</span>
         {type === "access" && source.statusCode != null && (
           <StatusPill status={source.statusCode} />
@@ -345,15 +518,13 @@ function LogRow({ source }: { source: Record<string, any> }) {
           <span className="text-slate-300">{accountLabel}</span>
           {actor.isAdmin && <span className="text-indigo-400 font-bold">[admin]</span>}
         </span>
+        <TargetChip target={source.target} />
         {source.durationMs != null && <span>{Math.round(source.durationMs)}ms</span>}
         {source.kind && <span className="text-slate-500">{source.kind}</span>}
       </div>
 
-      {(source.message || source.target?.name || source.error?.message) && (
-        <p className="mt-2 text-xs text-slate-300 break-words">
-          {source.message || source.error?.message}
-          {source.target?.name && <span className="text-slate-500"> → {source.target.type}: {source.target.name}</span>}
-        </p>
+      {(source.message || source.error?.message) && (
+        <p className="mt-2 text-xs text-slate-300 break-words">{source.message || source.error?.message}</p>
       )}
 
       <details className="mt-2 group">

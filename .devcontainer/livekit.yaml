@@ -21,6 +21,21 @@ rtc:
   # ブラウザ(ホストPC)から見た LiveKit のアドレス。公開ポート経由なので localhost。
   node_ip: 127.0.0.1
 
+  # 🖥 開発時だけ画面共有の画質を最上段に固定するための設定。
+  #
+  # SFU は視聴者ごとの帯域推定(TWCC/REMB)で simulcast の段を自動で落とす。これは本番では
+  # 必要な機能だが、dev では loopback なのに段が落ちる。ICE-TCP 経由だと TCP 自身の輻輳制御と
+  # 二重になって推定が過小に出るためで、実際の帯域不足ではない。
+  # → dev では推定そのものを止めて、常に最上段(原寸)が届くようにする。
+  #
+  # ⚠️ これは開発用の設定であり、本番の LiveKit には入れないこと。本番で無効にすると、
+  #    回線が細い視聴者に対しても SFU が原寸を送り続け、段を落とす代わりに
+  #    パケットロス＝フリーズ・ブロックノイズになる（＝今より確実に悪くなる）。
+  #    本番側で画質を上げたいなら simulcast の段構成（app/components/space/live.tsx の
+  #    lowerLayers）で調整する。
+  congestion_control:
+    enabled: false
+
 # .env の LIVEKIT_API_KEY=spacekey / LIVEKIT_API_SECRET と一致させる
 keys:
   spacekey: 153c3678fdbb57e606eb615f47c4f5146f3fa64b42b441fd10855f55809d6c57

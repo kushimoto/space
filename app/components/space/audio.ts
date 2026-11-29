@@ -1,18 +1,219 @@
 // app/components/space/audio.ts
 //
-// 通知音・BGM を Web Audio で合成する（音声ファイル不要）。AudioContext は使い回す。
+// 通知音・BGM を Web Audio で合成する。AudioContext は使い回す。
 // スペース画面の複数箇所（申請通知・催促・入室音・ホストの BGM）から使う共有ヘルパー。
 
 let _audioCtx: AudioContext | null = null;
+let _unlockInstalled = false;
 
-// AudioContext を用意する。ユーザー操作前は suspended で始まるので、都度 resume を試みる。
+// suspended のままの AudioContext を「次のユーザー操作」で resume する保険。
+// iOS 系 WebKit（iPhone の Chrome 含む）はジェスチャ外の resume() を握りつぶすため、
+// BGM の開始指示が effect（＝ジェスチャ外）で届くと、都度 resume だけでは
+// 時計が止まったまま＝無音の人が発生する。running になるまで操作のたびに再試行する。
+function installGestureUnlock() {
+  if (_unlockInstalled) return;
+  _unlockInstalled = true;
+  const unlock = async () => {
+    try {
+      const ctx = _audioCtx;
+      if (ctx && ctx.state === "suspended") await ctx.resume();
+    } catch {
+      /* 次の操作で再試行 */
+    }
+    if (_audioCtx && _audioCtx.state === "running") {
+      document.removeEventListener("pointerdown", unlock, true);
+      document.removeEventListener("keydown", unlock, true);
+      _unlockInstalled = false;
+    }
+  };
+  document.addEventListener("pointerdown", unlock, true);
+  document.addEventListener("keydown", unlock, true);
+}
+
+// AudioContext を用意する。ユーザー操作前は suspended で始まるので、都度 resume を試みつつ、
+// それが通らない環境（iOS 系）向けに「次の操作で解錠」の保険も張る。
 function ensureAudioContext(): AudioContext | null {
   const Ctor = window.AudioContext || (window as any).webkitAudioContext;
   if (!Ctor) return null;
   if (!_audioCtx) _audioCtx = new Ctor();
   const ctx = _audioCtx!;
-  if (ctx.state === "suspended") ctx.resume();
+  if (ctx.state === "suspended") {
+    ctx.resume().catch(() => { /* installGestureUnlock に委ねる */ });
+    installGestureUnlock();
+  }
   return ctx;
+}
+
+// 🔓 ユーザー操作（クリック等）の中から呼んで、共有 AudioContext を先に解錠しておく。
+// 「音声を聞く」ボタンで呼ぶことで、後から effect 経由で始まる BGM・通知音が
+// ジェスチャなしでも確実に鳴るようにする。
+export function unlockAudio() {
+  try {
+    ensureAudioContext();
+  } catch {
+    /* 鳴らせなくても入室は継続 */
+  }
+}
+
+// ── 📱 モバイルの「スリープ・バックグラウンドで音が止まる」対策 ─────
+//
+// スマホは画面ロックやタブの非表示で、ページの音声を止めることがある。
+//  - iOS: マイクを公開していないページを「ただのメディア再生」とみなし、状況によっては
+//    音声セッションごと止める（マイクON中の参加者は通話扱いになるため影響しない
+//    ＝「聞いているだけの人」だけが止まる）。
+//  - Android(Chrome): 「音が出ていないタブ」はバックグラウンドで凍結されうる。会話の無音区間で
+//    audible でなくなるため、聴くだけの参加者はロック中に止まることがある。
+// 対策は3段:
+//  1) Audio Session API（WebKit）で種別を明示する。
+//     聴くだけ → "playback"（メディア再生としてバックグラウンド継続が許される）
+//     マイクあり → "play-and-record"（通話扱い。エコーキャンセラの前提もこちら）
+//  2) ほぼ無音の WAV のループ再生を1本流し続け、「常に音が鳴っている」状態を保つ（iOS/Android 共通）。
+//     再生開始は自動再生制限を避けるためユーザー操作（「音声を聞く」クリック）の中で行うこと。
+//  3) Media Session にメタデータを載せ、OS から「再生中のメディア」として扱われるようにする。
+// 復帰時は resumeBackgroundAudio()（＋呼び出し側の room.startAudio()）で鳴らし直す。
+
+function isIosWebKit(): boolean {
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1); // デスクトップ表記の iPadOS
+}
+
+// キープアライブを張る対象（モバイルのみ。PC では不要で、ループはバッテリーの無駄）。
+function isMobileUA(): boolean {
+  return isIosWebKit() || /Android/i.test(navigator.userAgent);
+}
+
+// 音声セッション種別を現在の役割（聴くだけ/マイクあり）に合わせる。未対応環境では何もしない。
+// マイクを ON にする直前（getUserMedia の前）にも呼ぶこと（"playback" のままだと録音が失敗しうる）。
+//
+// ⚠️ micEnabled は「ミュートしていないか」ではなく「マイクのトラックが生きているか」で渡すこと。
+//    LiveKit は既定（stopMicTrackOnMute=false）ではミュートしてもマイクを掴んだままなので、
+//    その状態で "playback" を宣言すると、録音を伴う前提（play-and-record）で掛かる iOS の
+//    エコーキャンセラの土台を自分から外してしまい、スピーカーの音が相手へ回り込む。
+export function setAudioSessionType(micEnabled: boolean) {
+  try {
+    const session = (navigator as any).audioSession;
+    if (!isIosWebKit() || !session) return;
+    session.type = micEnabled ? "play-and-record" : "playback";
+  } catch {
+    /* 種別を指定できなくても再生は試みる */
+  }
+}
+
+let _keepAliveEl: HTMLAudioElement | null = null;
+let _keepAliveUrl: string | null = null;
+
+// キープアライブ用の 1 秒ループ WAV（48kHz モノラル・約94KB）をその場で生成する。外部ファイル不要。
+//
+// 48kHz にする理由: 出力の既定レートに合わせる。8kHz など低いレートの要素を混ぜると、
+// iOS では音声セッション全体がその低いレートに引きずられ、通話音声まで帯域を削られて
+// 電話・拡声器のような細い音になる（「声が選挙カーみたい」の原因になりうる）。
+//
+// 完全な無音にしない理由: Chrome は「音の出ていないタブ」を audible と見なさず、
+// バックグラウンドでの音声継続の保護対象から外れる。20Hz を -80dBFS（16bit で振幅3）で流し、
+// エネルギーだけ持たせる。スマホのスピーカーは 20Hz をそもそも再生できないので聞こえない。
+// 20Hz は 1 秒でちょうど 20 周期なので、ループの継ぎ目もプツッと鳴らない。
+function keepAliveWavUrl(): string {
+  const sr = 48000;
+  const n = sr; // 1秒
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const writeStr = (o: number, s: string) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  writeStr(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); writeStr(8, "WAVE");
+  writeStr(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  writeStr(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(3 * Math.sin((2 * Math.PI * 20 * i) / sr)), true);
+  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+}
+
+// OS に「このページはメディアを再生中」と伝える（Android の通知パネル・iOS のロック画面）。
+// 再生中として扱われると、バックグラウンドでタブが凍結されにくくなる。
+function setMediaSessionPlaying(title?: string) {
+  try {
+    const ms = (navigator as any).mediaSession;
+    const Meta = (window as any).MediaMetadata;
+    if (!ms) return;
+    if (Meta && !ms.metadata) ms.metadata = new Meta({ title: title || "スペース", artist: "Space" });
+    ms.playbackState = "playing";
+  } catch {
+    /* 表示できなくても聴取は継続 */
+  }
+}
+
+// キープアライブの開始（モバイルのみ・多重起動なし）。ユーザー操作の中から呼ぶこと。
+export function startBackgroundKeepAlive(title?: string) {
+  try {
+    if (!isMobileUA() || _keepAliveEl) return;
+    _keepAliveUrl = keepAliveWavUrl();
+    const el = document.createElement("audio");
+    el.src = _keepAliveUrl;
+    el.loop = true;
+    // 通知パネルや OS の割り込みで止められたら張り直す。ここが止まった瞬間に
+    // 「バックグラウンドで音が鳴っている」状態が崩れ、聴取ごと落ちてしまう。
+    el.addEventListener("pause", () => {
+      if (_keepAliveEl === el) el.play().catch(() => { /* 復帰時に resumeBackgroundAudio が張り直す */ });
+    });
+    el.play().catch(() => { /* 張れなくても聴取は継続（前面では普通に聞こえる） */ });
+    _keepAliveEl = el;
+    setMediaSessionPlaying(title);
+  } catch {
+    /* 対策が張れなくても聴取は継続 */
+  }
+}
+
+// 退出時にキープアライブを止める（貼りっぱなしだと退出後もバッテリーを食い続ける）。
+export function stopBackgroundKeepAlive() {
+  try {
+    const el = _keepAliveEl;
+    _keepAliveEl = null; // 先に外す（pause の張り直しリスナーを黙らせるため）
+    el?.pause();
+    el?.removeAttribute("src");
+    if (_keepAliveUrl) URL.revokeObjectURL(_keepAliveUrl);
+    _keepAliveUrl = null;
+    const ms = (navigator as any).mediaSession;
+    if (ms) { ms.playbackState = "none"; ms.metadata = null; }
+  } catch {
+    /* noop */
+  }
+}
+
+// 🔁 バックグラウンドから戻ってきたときの鳴らし直し。
+// スリープ・タブ切り替え・着信などで AudioContext は suspended に、キープアライブは
+// paused に落ちる。通話音声そのものの復帰は呼び出し側の room.startAudio() が面倒みる。
+export function resumeBackgroundAudio() {
+  try {
+    const ctx = _audioCtx;
+    if (ctx && ctx.state === "suspended") {
+      ctx.resume().catch(() => { /* 次の操作で解錠 */ });
+      installGestureUnlock();
+    }
+    if (_keepAliveEl?.paused) {
+      _keepAliveEl.play().catch(() => { /* 次の復帰で再試行 */ });
+      setMediaSessionPlaying();
+    }
+  } catch {
+    /* noop */
+  }
+}
+
+// 🎛 ロック画面・通知パネルの再生ボタンから復帰できるようにする（fn=null で解除）。
+// BGM（AudioContext で合成）は割り込みを越えて鳴り続けるのに対し、通話音声は LiveKit が DOM に
+// 置く audio 要素の再生なので、着信・アラームなどの割り込みで止められたまま取り残されると
+// 「BGM だけ聞こえる」状態になりうる。OS のメディアコントロール押下はページ内では
+// ユーザー操作として扱われるため、そこから fn（= room.startAudio()）を呼べば自動再生ブロックも
+// 越えられる＝画面を開いて復帰ボタンを探さなくても声が戻る。
+export function setMediaSessionResumeHandler(fn: (() => void) | null) {
+  try {
+    const ms = (navigator as any).mediaSession;
+    if (!ms?.setActionHandler) return;
+    ms.setActionHandler("play", fn ? () => {
+      resumeBackgroundAudio();
+      fn();
+      setMediaSessionPlaying();
+    } : null);
+  } catch {
+    /* 対応していない環境では何もしない */
+  }
 }
 
 export function playTone({
@@ -91,9 +292,9 @@ const MP_MELODY: Array<[number, number, number]> = [
 // 公開楽譜（flat.io のピアノアレンジ・全98小節）をフルサイズで採譜した。イ短調・4/4・♩=156（原曲テンポ）。
 // 前奏→Aメロ→サビ→間奏→2番→ブリッジ→サビ→オクターブ上の再現部→後奏まで丸ごとで1周約2分31秒。
 // 後奏の締めからそのまま前奏へ戻る。
-// 旋律（右手の最上声）のみを、乙女の祈りと同じオルゴール音色（pluckTine）で鳴らす。
-// 音域は原曲のまま。伴奏（左手の刻み）はオルゴールでは「カッカッ」という刻み音に
-// なってしまうため入れない。
+// アレンジは「スーパーの惣菜売り場の店内BGM」風（音色は下の yobikomi 系を参照）。
+// 旋律はこの配列のまま変えず、伴奏（跳ねるベース・裏拍の和音・ハット）は
+// buildKonggyoAccomp() が旋律からコードを当てはめて自動生成する。
 // ※北朝鮮の著作物は日本では著作権保護の対象外（最高裁 2011年12月8日 判決）。
 const KONGGYO_MELODY: Array<[number, number, number]> = [
   [0, 12, 69], // A4
@@ -639,9 +840,123 @@ const KONGGYO_MELODY: Array<[number, number, number]> = [
   [4692, 6, 81], // A5
 ];
 
+// ── 🛒 コンギョの伴奏：旋律からコードを当てはめて自動生成 ─────
+//
+// 98小節ぶんのベース・和音を手で書くと巨大になるので、小節ごとに旋律との
+// 重なりが最も良いコードを選び、そこから「ンチャッンチャッ」の型で展開する。
+//  - ベース（part 1）: 8分でオクターブを跳ねる「ドッドッドッドッ」。タイムセールの前のめり感の主役。
+//  - 和音（part 2）  : 各拍の裏に短い「チャッ」。C4 まわりの密集配置。
+//  - ハット（part 3）: 8分刻み（音高は使わないので 0）。表は軽く、裏にアクセント。
+// イ短調のダイアトニック中心の6種から選ぶ。旋律が休む区間（間奏の隙間）は
+// 直前のコードを引き継いで刻み続ける（店内BGMはリズムが止まらないのが命）。
+const KONGGYO_CHORDS: Array<{ pcs: number[]; root: number }> = [
+  { pcs: [9, 0, 4], root: 45 },  // Am
+  { pcs: [2, 5, 9], root: 50 },  // Dm
+  { pcs: [4, 8, 11], root: 52 }, // E（属和音。導音 G# を含む）
+  { pcs: [0, 4, 7], root: 48 },  // C
+  { pcs: [7, 11, 2], root: 43 }, // G
+  { pcs: [5, 9, 0], root: 41 },  // F
+];
+function buildKonggyoAccomp(): Array<[number, number, number, number, number]> {
+  const MEASURE = 48; // 4/4 × 12units/拍
+  const out: Array<[number, number, number, number, number]> = [];
+  let prev = 0;
+  for (let m0 = 0; m0 < 4704; m0 += MEASURE) {
+    const m1 = m0 + MEASURE;
+    // 小節内の旋律音とコード構成音の重なり（時間）でスコアリング。
+    // 小節頭の音はコード感を決めるので重く、構成外の音は減点。同コード継続に微ボーナス。
+    let best = prev;
+    let bestScore = -Infinity;
+    KONGGYO_CHORDS.forEach((c, ci) => {
+      let s = ci === prev ? 1.5 : 0;
+      for (const [t, d, n] of KONGGYO_MELODY) {
+        const overlap = Math.min(m1, t + d) - Math.max(m0, t);
+        if (overlap <= 0) continue;
+        const pc = n % 12;
+        const head = t === m0 ? 1.5 : 1;
+        s += overlap * head * (c.pcs.includes(pc) ? (pc === c.root % 12 ? 1.3 : 1) : -0.5);
+      }
+      if (s > bestScore) { bestScore = s; best = ci; }
+    });
+    prev = best;
+    const chord = KONGGYO_CHORDS[best];
+    for (let b = 0; b < 4; b++) {
+      const t = m0 + b * 12;
+      // ベース：表は根音を強く、裏はオクターブ上を軽く（跳ねの「ドッドッ」）。
+      out.push([t, 4, chord.root, 1, 1]);
+      out.push([t + 6, 4, chord.root + 12, 0.75, 1]);
+      for (const pc of chord.pcs) out.push([t + 6, 3, 60 + pc, 1, 2]);
+      // ハット：8分刻み。裏拍アクセントで前へ前へ転がす。
+      out.push([t, 2, 0, 0.6, 3]);
+      out.push([t + 6, 2, 0, 1, 3]);
+    }
+  }
+  return out;
+}
+const KONGGYO_ACCOMP = buildKonggyoAccomp();
+
+// ── 🎮 BGM トラック3：コロブチカ（ロシア民謡・19世紀・パブリックドメイン）テトリス風8bitアレンジ ─────
+//
+// 旋律は楽譜どおりの手書き（イ短調・4/4。公開MIDIは第2フレーズの記譜が半拍ずれていたため不採用）。
+// グリッドは「1拍 = 4単位」（1単位 = 16分音符）。構成は A(8小節) → A → B(8小節) の24小節ループ。
+// B部は「ミ–ド／レ–シ／ド–ラ／ソ#–シ」の2分音符の下降と、ド–ミ–ラ→ソ#（全音符）の終止。
+// 音色はゲーム機の3チャンネル構成（下の chiptune 系を参照）：
+//   part 0 = 旋律（パルス波 duty 25%）
+//   part 1 = ベース（矩形波。表拍の低音を強く、裏拍のオクターブ上を軽く＝「ドッドッ」）
+//   part 2 = ハーモニー（パルス波 duty 12.5%。小節のコード（E | Am | E/G# | Am | Dm | C | E/G# | Am、
+//            B部は Am と E/G# の交互）の3度+5度を2分音符で薄く敷く）
+const KOROBUSHKA_MELODY: Array<[number, number, number]> = [
+  [0, 4, 76], [4, 2, 71], [6, 2, 72], [8, 4, 74], [12, 2, 72], [14, 2, 71], [16, 4, 69], [20, 2, 69], [22, 2, 72], [24, 4, 76],
+  [28, 2, 74], [30, 2, 72], [32, 6, 71], [38, 2, 72], [40, 4, 74], [44, 4, 76], [48, 4, 72], [52, 4, 69], [56, 8, 69], [66, 4, 74],
+  [70, 2, 77], [72, 4, 81], [76, 2, 79], [78, 2, 77], [80, 6, 76], [86, 2, 72], [88, 4, 76], [92, 2, 74], [94, 2, 72], [96, 4, 71],
+  [100, 2, 71], [102, 2, 72], [104, 4, 74], [108, 4, 76], [112, 4, 72], [116, 4, 69], [120, 8, 69], [128, 4, 76], [132, 2, 71], [134, 2, 72],
+  [136, 4, 74], [140, 2, 72], [142, 2, 71], [144, 4, 69], [148, 2, 69], [150, 2, 72], [152, 4, 76], [156, 2, 74], [158, 2, 72], [160, 6, 71],
+  [166, 2, 72], [168, 4, 74], [172, 4, 76], [176, 4, 72], [180, 4, 69], [184, 8, 69], [194, 4, 74], [198, 2, 77], [200, 4, 81], [204, 2, 79],
+  [206, 2, 77], [208, 6, 76], [214, 2, 72], [216, 4, 76], [220, 2, 74], [222, 2, 72], [224, 4, 71], [228, 2, 71], [230, 2, 72], [232, 4, 74],
+  [236, 4, 76], [240, 4, 72], [244, 4, 69], [248, 8, 69], [256, 8, 76], [264, 8, 72], [272, 8, 74], [280, 8, 71], [288, 8, 72], [296, 8, 69],
+  [304, 8, 68], [312, 8, 71], [320, 8, 76], [328, 8, 72], [336, 8, 74], [344, 8, 71], [352, 4, 72], [356, 4, 76], [360, 8, 81], [368, 16, 80],
+];
+
+
+// 伴奏 [開始, 長さ, 音, 強さ, パート]。パート: 1 = ベース、2 = ハーモニー。
+const KOROBUSHKA_ACCOMP: Array<[number, number, number, number, number]> = [
+  [0, 2, 52, 1, 1], [0, 7, 68, .42, 2], [0, 7, 71, .42, 2], [2, 2, 64, .8, 1], [4, 2, 52, 1, 1], [6, 2, 64, .8, 1], [8, 2, 52, 1, 1], [8, 7, 68, .42, 2], [8, 7, 71, .42, 2], [10, 2, 64, .8, 1],
+  [12, 2, 52, 1, 1], [14, 2, 64, .8, 1], [16, 2, 45, 1, 1], [16, 7, 60, .42, 2], [16, 7, 64, .42, 2], [18, 2, 57, .8, 1], [20, 2, 45, 1, 1], [22, 2, 57, .8, 1], [24, 2, 45, 1, 1], [24, 7, 60, .42, 2],
+  [24, 7, 64, .42, 2], [26, 2, 57, .8, 1], [28, 2, 45, 1, 1], [30, 2, 57, .8, 1], [32, 2, 44, 1, 1], [32, 7, 64, .42, 2], [32, 7, 71, .42, 2], [34, 2, 56, .8, 1], [36, 2, 44, 1, 1], [38, 2, 56, .8, 1],
+  [40, 2, 44, 1, 1], [40, 7, 64, .42, 2], [40, 7, 71, .42, 2], [42, 2, 56, .8, 1], [44, 2, 44, 1, 1], [46, 2, 56, .8, 1], [48, 2, 45, 1, 1], [48, 7, 60, .42, 2], [48, 7, 64, .42, 2], [50, 2, 57, .8, 1],
+  [52, 2, 45, 1, 1], [54, 2, 57, .8, 1], [56, 2, 45, 1, 1], [56, 7, 60, .42, 2], [56, 7, 64, .42, 2], [58, 2, 57, .8, 1], [60, 2, 45, 1, 1], [62, 2, 57, .8, 1], [64, 2, 50, 1, 1], [64, 7, 65, .42, 2],
+  [64, 7, 69, .42, 2], [66, 2, 62, .8, 1], [68, 2, 50, 1, 1], [70, 2, 62, .8, 1], [72, 2, 50, 1, 1], [72, 7, 65, .42, 2], [72, 7, 69, .42, 2], [74, 2, 62, .8, 1], [76, 2, 50, 1, 1], [78, 2, 62, .8, 1],
+  [80, 2, 48, 1, 1], [80, 7, 64, .42, 2], [80, 7, 67, .42, 2], [82, 2, 60, .8, 1], [84, 2, 48, 1, 1], [86, 2, 60, .8, 1], [88, 2, 48, 1, 1], [88, 7, 64, .42, 2], [88, 7, 67, .42, 2], [90, 2, 60, .8, 1],
+  [92, 2, 48, 1, 1], [94, 2, 60, .8, 1], [96, 2, 44, 1, 1], [96, 7, 64, .42, 2], [96, 7, 71, .42, 2], [98, 2, 56, .8, 1], [100, 2, 44, 1, 1], [102, 2, 56, .8, 1], [104, 2, 44, 1, 1], [104, 7, 64, .42, 2],
+  [104, 7, 71, .42, 2], [106, 2, 56, .8, 1], [108, 2, 44, 1, 1], [110, 2, 56, .8, 1], [112, 2, 45, 1, 1], [112, 7, 60, .42, 2], [112, 7, 64, .42, 2], [114, 2, 57, .8, 1], [116, 2, 45, 1, 1], [118, 2, 57, .8, 1],
+  [120, 2, 45, 1, 1], [120, 7, 60, .42, 2], [120, 7, 64, .42, 2], [122, 2, 57, .8, 1], [124, 2, 45, 1, 1], [126, 2, 57, .8, 1], [128, 2, 52, 1, 1], [128, 7, 68, .42, 2], [128, 7, 71, .42, 2], [130, 2, 64, .8, 1],
+  [132, 2, 52, 1, 1], [134, 2, 64, .8, 1], [136, 2, 52, 1, 1], [136, 7, 68, .42, 2], [136, 7, 71, .42, 2], [138, 2, 64, .8, 1], [140, 2, 52, 1, 1], [142, 2, 64, .8, 1], [144, 2, 45, 1, 1], [144, 7, 60, .42, 2],
+  [144, 7, 64, .42, 2], [146, 2, 57, .8, 1], [148, 2, 45, 1, 1], [150, 2, 57, .8, 1], [152, 2, 45, 1, 1], [152, 7, 60, .42, 2], [152, 7, 64, .42, 2], [154, 2, 57, .8, 1], [156, 2, 45, 1, 1], [158, 2, 57, .8, 1],
+  [160, 2, 44, 1, 1], [160, 7, 64, .42, 2], [160, 7, 71, .42, 2], [162, 2, 56, .8, 1], [164, 2, 44, 1, 1], [166, 2, 56, .8, 1], [168, 2, 44, 1, 1], [168, 7, 64, .42, 2], [168, 7, 71, .42, 2], [170, 2, 56, .8, 1],
+  [172, 2, 44, 1, 1], [174, 2, 56, .8, 1], [176, 2, 45, 1, 1], [176, 7, 60, .42, 2], [176, 7, 64, .42, 2], [178, 2, 57, .8, 1], [180, 2, 45, 1, 1], [182, 2, 57, .8, 1], [184, 2, 45, 1, 1], [184, 7, 60, .42, 2],
+  [184, 7, 64, .42, 2], [186, 2, 57, .8, 1], [188, 2, 45, 1, 1], [190, 2, 57, .8, 1], [192, 2, 50, 1, 1], [192, 7, 65, .42, 2], [192, 7, 69, .42, 2], [194, 2, 62, .8, 1], [196, 2, 50, 1, 1], [198, 2, 62, .8, 1],
+  [200, 2, 50, 1, 1], [200, 7, 65, .42, 2], [200, 7, 69, .42, 2], [202, 2, 62, .8, 1], [204, 2, 50, 1, 1], [206, 2, 62, .8, 1], [208, 2, 48, 1, 1], [208, 7, 64, .42, 2], [208, 7, 67, .42, 2], [210, 2, 60, .8, 1],
+  [212, 2, 48, 1, 1], [214, 2, 60, .8, 1], [216, 2, 48, 1, 1], [216, 7, 64, .42, 2], [216, 7, 67, .42, 2], [218, 2, 60, .8, 1], [220, 2, 48, 1, 1], [222, 2, 60, .8, 1], [224, 2, 44, 1, 1], [224, 7, 64, .42, 2],
+  [224, 7, 71, .42, 2], [226, 2, 56, .8, 1], [228, 2, 44, 1, 1], [230, 2, 56, .8, 1], [232, 2, 44, 1, 1], [232, 7, 64, .42, 2], [232, 7, 71, .42, 2], [234, 2, 56, .8, 1], [236, 2, 44, 1, 1], [238, 2, 56, .8, 1],
+  [240, 2, 45, 1, 1], [240, 7, 60, .42, 2], [240, 7, 64, .42, 2], [242, 2, 57, .8, 1], [244, 2, 45, 1, 1], [246, 2, 57, .8, 1], [248, 2, 45, 1, 1], [248, 7, 60, .42, 2], [248, 7, 64, .42, 2], [250, 2, 57, .8, 1],
+  [252, 2, 45, 1, 1], [254, 2, 57, .8, 1], [256, 2, 45, 1, 1], [256, 7, 60, .42, 2], [256, 7, 64, .42, 2], [258, 2, 57, .8, 1], [260, 2, 45, 1, 1], [262, 2, 57, .8, 1], [264, 2, 45, 1, 1], [264, 7, 60, .42, 2],
+  [264, 7, 64, .42, 2], [266, 2, 57, .8, 1], [268, 2, 45, 1, 1], [270, 2, 57, .8, 1], [272, 2, 44, 1, 1], [272, 7, 64, .42, 2], [272, 7, 71, .42, 2], [274, 2, 56, .8, 1], [276, 2, 44, 1, 1], [278, 2, 56, .8, 1],
+  [280, 2, 44, 1, 1], [280, 7, 64, .42, 2], [280, 7, 71, .42, 2], [282, 2, 56, .8, 1], [284, 2, 44, 1, 1], [286, 2, 56, .8, 1], [288, 2, 45, 1, 1], [288, 7, 60, .42, 2], [288, 7, 64, .42, 2], [290, 2, 57, .8, 1],
+  [292, 2, 45, 1, 1], [294, 2, 57, .8, 1], [296, 2, 45, 1, 1], [296, 7, 60, .42, 2], [296, 7, 64, .42, 2], [298, 2, 57, .8, 1], [300, 2, 45, 1, 1], [302, 2, 57, .8, 1], [304, 2, 44, 1, 1], [304, 7, 64, .42, 2],
+  [304, 7, 71, .42, 2], [306, 2, 56, .8, 1], [308, 2, 44, 1, 1], [310, 2, 56, .8, 1], [312, 2, 44, 1, 1], [312, 7, 64, .42, 2], [312, 7, 71, .42, 2], [314, 2, 56, .8, 1], [316, 2, 44, 1, 1], [318, 2, 56, .8, 1],
+  [320, 2, 45, 1, 1], [320, 7, 60, .42, 2], [320, 7, 64, .42, 2], [322, 2, 57, .8, 1], [324, 2, 45, 1, 1], [326, 2, 57, .8, 1], [328, 2, 45, 1, 1], [328, 7, 60, .42, 2], [328, 7, 64, .42, 2], [330, 2, 57, .8, 1],
+  [332, 2, 45, 1, 1], [334, 2, 57, .8, 1], [336, 2, 44, 1, 1], [336, 7, 64, .42, 2], [336, 7, 71, .42, 2], [338, 2, 56, .8, 1], [340, 2, 44, 1, 1], [342, 2, 56, .8, 1], [344, 2, 44, 1, 1], [344, 7, 64, .42, 2],
+  [344, 7, 71, .42, 2], [346, 2, 56, .8, 1], [348, 2, 44, 1, 1], [350, 2, 56, .8, 1], [352, 2, 45, 1, 1], [352, 7, 60, .42, 2], [352, 7, 64, .42, 2], [354, 2, 57, .8, 1], [356, 2, 45, 1, 1], [358, 2, 57, .8, 1],
+  [360, 2, 45, 1, 1], [360, 7, 60, .42, 2], [360, 7, 64, .42, 2], [362, 2, 57, .8, 1], [364, 2, 45, 1, 1], [366, 2, 57, .8, 1], [368, 2, 44, 1, 1], [368, 7, 64, .42, 2], [368, 7, 71, .42, 2], [370, 2, 56, .8, 1],
+  [372, 2, 44, 1, 1], [374, 2, 56, .8, 1], [376, 2, 44, 1, 1], [376, 7, 64, .42, 2], [376, 7, 71, .42, 2], [378, 2, 56, .8, 1], [380, 2, 44, 1, 1], [382, 2, 56, .8, 1],
+];
+
+
 // ── トラック定義 ─────
-export type BgmTrackId = "maiden" | "konggyo";
-type BgmVoice = "musicbox";
+export type BgmTrackId = "maiden" | "konggyo" | "korobushka";
+// musicbox = オルゴール（pluckTine）。yobikomi = スーパーの店内BGM風の電子音（playYobikomi）。
+// chiptune = ゲーム機風のパルス波（playChiptune）。
+type BgmVoice = "musicbox" | "yobikomi" | "chiptune";
 type BgmTrackDef = {
   label: string;
   // 選択UIに出す一言（作曲者やループの単位など）。
@@ -649,17 +964,27 @@ type BgmTrackDef = {
   bpm: number;
   unitsPerBeat: number;
   loopUnits: number;
-  melody: Array<[number, number, number]>;
-  // 伴奏パート（あれば）。[開始, 長さ, 音, 強さ]。
-  accomp?: Array<[number, number, number, number]>;
+  // 旋律 [開始, 長さ, 音, 強さ?]。強さ省略時は 1（音色側の弾き方だけで強弱を付ける）。
+  melody: Array<[number, number, number] | [number, number, number, number]>;
+  // 伴奏パート（あれば）。[開始, 長さ, 音, 強さ, パート?]。
+  // パート省略時は 1（ベース扱い）。2 = 和音の刻み、3 = ハット/打楽器、4 = 音色ごとの追加パート。
+  accomp?: Array<[number, number, number, number, number?]>;
   voice: BgmVoice;
-  // 通話の下に敷く BGM なので控えめ。音色ごとに素の音圧が違うため、聞こえる大きさが
-  // 揃うようトラック別に持つ（音色の調整は pluckTine の partials、全体音量はここ）。
+  // 通話の下に敷く BGM。音色ごとに素の音圧が違うため、聞こえる大きさが揃うよう
+  // トラック別に持つ（音色の調整は pluckTine の partials、全体音量はここ）。
+  // ※ 小さすぎるという声があったため、当初の値から倍（＋6dB）にしてある。
+  //    誰かが話している間は BgmSync が手元で黙らせるので、通話に被る心配はない。
   gain: number;
 };
 const BGM_TRACKS: Record<BgmTrackId, BgmTrackDef> = {
-  maiden: { label: "乙女の祈り", description: "バダジェフスカ作曲・サビ8小節", bpm: MP_BPM, unitsPerBeat: MP_UNITS_PER_BEAT, loopUnits: MP_LOOP_UNITS, melody: MP_MELODY, voice: "musicbox", gain: 0.00675 },
-  konggyo: { label: "コンギョ", description: "フルサイズ", bpm: 156, unitsPerBeat: 12, loopUnits: 4704, melody: KONGGYO_MELODY, voice: "musicbox", gain: 0.00831 },
+  maiden: { label: "乙女の祈り", description: "バダジェフスカ作曲・サビ8小節", bpm: MP_BPM, unitsPerBeat: MP_UNITS_PER_BEAT, loopUnits: MP_LOOP_UNITS, melody: MP_MELODY, voice: "musicbox", gain: 0.0135 },
+  // 音色がオルゴールより持続する（リードが音符の長さぶん伸びる）ので、gain は控えめから。
+  // テンポは原曲の ♩=156 から 168 へ。タイムセールの「急がなきゃ」という前のめり感を出す。
+  konggyo: { label: "コンギョ", description: "フルサイズ・タイムセール風", bpm: 168, unitsPerBeat: 12, loopUnits: 4704, melody: KONGGYO_MELODY, accomp: KONGGYO_ACCOMP, voice: "yobikomi", gain: 0.012 },
+  // ノコギリ波の重ねは素の音圧が高いので gain は3曲中いちばん控えめ。
+  // テンポは元アレンジの ♩=190 から 1.1 倍の 209 へ（BGM として少しだけ軽快に）。
+  // テンポはゲームボーイ版の体感に合わせて 150。gain は「小さい」という声を受けて当初の 0.01 から4倍。
+  korobushka: { label: "コロブチカ", description: "ロシア民謡・テトリス風8bit", bpm: 150, unitsPerBeat: 4, loopUnits: 384, melody: KOROBUSHKA_MELODY, accomp: KOROBUSHKA_ACCOMP, voice: "chiptune", gain: 0.04 },
 };
 export const DEFAULT_BGM_TRACK: BgmTrackId = "maiden";
 export const BGM_TRACK_OPTIONS: Array<{ id: BgmTrackId; label: string; description: string; loopSec: number }> =
@@ -668,14 +993,14 @@ export const BGM_TRACK_OPTIONS: Array<{ id: BgmTrackId; label: string; descripti
     return { id, label: t.label, description: t.description, loopSec: unitsToSec(t, t.loopUnits) };
   });
 export function isBgmTrackId(v: unknown): v is BgmTrackId {
-  return v === "maiden" || v === "konggyo";
+  return v === "maiden" || v === "konggyo" || v === "korobushka";
 }
 
 function unitsToSec(track: BgmTrackDef, units: number) {
   return (units * 60) / (track.bpm * track.unitsPerBeat);
 }
 
-// 再生用に旋律と伴奏を1本の時系列へまとめる。[開始, 長さ, 音, パート(0=旋律,1=伴奏), 強さ]。
+// 再生用に旋律と伴奏を1本の時系列へまとめる。[開始, 長さ, 音, パート(0=旋律,1=ベース,2=和音,3=ハット), 強さ]。
 type BgmEvent = [number, number, number, number, number];
 const _trackEvents = new Map<BgmTrackId, BgmEvent[]>();
 function trackEvents(id: BgmTrackId): BgmEvent[] {
@@ -683,8 +1008,8 @@ function trackEvents(id: BgmTrackId): BgmEvent[] {
   if (!ev) {
     const track = BGM_TRACKS[id];
     ev = [
-      ...track.melody.map(([t, d, n]): BgmEvent => [t, d, n, 0, 1]),
-      ...(track.accomp ?? []).map(([t, d, n, v]): BgmEvent => [t, d, n, 1, v]),
+      ...track.melody.map(([t, d, n, v]): BgmEvent => [t, d, n, 0, v ?? 1]),
+      ...(track.accomp ?? []).map(([t, d, n, v, p]): BgmEvent => [t, d, n, p ?? 1, v]),
     ].sort((a, b) => a[0] - b[0]);
     _trackEvents.set(id, ev);
   }
@@ -795,6 +1120,158 @@ function buildBoxIR(ctx: AudioContext): AudioBuffer {
   return buf;
 }
 
+// ── 🛒 呼び込み風の音色（スーパーの店内BGM）─────
+//
+// 惣菜売り場の電子チャイム的な安い PCM 音源の明るさを狙う。
+//  - リード: 矩形波2本を ±4セントでデチューン（薄いコーラス感）＋遅れて掛かるビブラート。
+//    オルゴールと違い音符の長さぶん伸ばして短くリリースする（安いキーボードの持続音）。
+//  - ベース: 矩形波をローパスで丸めた短い「ポン」。減衰だけで跳ねを作る。
+//  - 和音: ごく短い「チャッ」。裏拍で刻む。
+//  - ハット: ノイズのハイパス「チッ」。
+// どれも startBgm の共通チェーン（ローパス＋箱の残響）を通るので、
+// うっすら店内放送っぽい響きが乗る。
+
+// ハット用の白色ノイズ（使い回し）。
+let _noiseBuf: AudioBuffer | null = null;
+function noiseBuffer(ctx: AudioContext): AudioBuffer {
+  if (_noiseBuf && _noiseBuf.sampleRate === ctx.sampleRate) return _noiseBuf;
+  const len = Math.floor(ctx.sampleRate * 0.08);
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  _noiseBuf = buf;
+  return buf;
+}
+
+function playYobikomiLead(ctx: AudioContext, dest: AudioNode, note: number, at: number, durSec: number, vel: number) {
+  const freq = midiToFreq(note);
+  // 音符いっぱいまで伸ばすと次の音と繋がって「ベターッ」とするので、少し手前で離す。
+  const hold = Math.max(0.09, durSec - 0.04);
+  const end = at + hold + 0.06;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.exponentialRampToValueAtTime(vel * 0.4, at + 0.012);
+  g.gain.setValueAtTime(vel * 0.4, at + hold);
+  g.gain.exponentialRampToValueAtTime(0.0001, end);
+  // 矩形波の高次をローパスで丸めて、刺さらない「ピコピコ」に寄せる。
+  const lp = ctx.createBiquadFilter();
+  lp.type = "lowpass";
+  lp.frequency.value = Math.min(9000, freq * 6);
+  lp.Q.value = 0.5;
+  lp.connect(g).connect(dest);
+  // ビブラート：発音から少し遅れて ±12 セント・6.2Hz。安いキーボードの歌い方。
+  // 深め・速めにして、呼び込みマイクの上ずった感じ（タイムセール感）を足す。
+  const lfo = ctx.createOscillator();
+  lfo.frequency.setValueAtTime(6.2, at);
+  const lfoDepth = ctx.createGain();
+  lfoDepth.gain.setValueAtTime(0, at);
+  lfoDepth.gain.linearRampToValueAtTime(12, at + 0.18);
+  lfo.connect(lfoDepth);
+  for (const det of [-4, 4]) {
+    const osc = ctx.createOscillator();
+    osc.type = "square";
+    osc.frequency.setValueAtTime(freq, at);
+    osc.detune.setValueAtTime(det, at);
+    lfoDepth.connect(osc.detune);
+    osc.connect(lp);
+    osc.start(at);
+    osc.stop(end + 0.02);
+  }
+  lfo.start(at);
+  lfo.stop(end + 0.02);
+}
+
+// ベース（part 1）と和音の刻み（part 2）。同じ作り（矩形波＋ローパス＋指数減衰）で、
+// 音量・減衰・フィルタだけ変えている。
+function playYobikomiPluck(ctx: AudioContext, dest: AudioNode, note: number, at: number, vel: number, chord: boolean) {
+  const osc = ctx.createOscillator();
+  osc.type = "square";
+  osc.frequency.setValueAtTime(midiToFreq(note), at);
+  const lp = ctx.createBiquadFilter();
+  lp.type = "lowpass";
+  // 和音は少し明るく抜けさせ、ベースは芯を残しつつ「ポン」と短く（タイムセールの前のめり感）。
+  lp.frequency.value = chord ? 3800 : 900;
+  const g = ctx.createGain();
+  const peak = vel * (chord ? 0.24 : 0.85);
+  const tau = chord ? 0.045 : 0.07;
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.exponentialRampToValueAtTime(peak, at + 0.006);
+  g.gain.setTargetAtTime(0, at + 0.006, tau);
+  osc.connect(lp).connect(g).connect(dest);
+  osc.start(at);
+  osc.stop(at + 0.006 + tau * 7 + 0.05);
+}
+
+function playYobikomiHat(ctx: AudioContext, dest: AudioNode, at: number, vel: number) {
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuffer(ctx);
+  const hp = ctx.createBiquadFilter();
+  hp.type = "highpass";
+  hp.frequency.value = 6500;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(vel * 0.16, at);
+  g.gain.setTargetAtTime(0, at, 0.02);
+  src.connect(hp).connect(g).connect(dest);
+  src.start(at); // バッファが 0.08 秒なので自然に止まる
+}
+
+// yobikomi 音色の1イベントをパート別に振り分ける。
+function playYobikomi(ctx: AudioContext, dest: AudioNode, note: number, at: number, durSec: number, part: number, vel: number) {
+  if (part === 0) playYobikomiLead(ctx, dest, note, at, durSec, vel);
+  else if (part === 3) playYobikomiHat(ctx, dest, at, vel);
+  else playYobikomiPluck(ctx, dest, note, at, vel, part === 2);
+}
+
+
+// ── 🎮 チップチューン音色（コロブチカ用）─────
+//
+// ゲーム機（ゲームボーイ級）の音源の再現：
+//  - パルス波はデチューンもビブラートも掛けない。立ち上がり数ms・持続一定・即リリースの
+//    「四角い」包絡と、グリッドに完璧に乗った発音がこの音色の正体。
+//  - duty（パルス幅）で音色を分ける：旋律 25%（明るい「ピコ」）、ハーモニー 12.5%（細い「チー」）、
+//    ベース 50%（矩形波）。PeriodicWave をフーリエ係数から作って使い回す。
+const _pulseWaves = new Map<number, PeriodicWave>();
+function pulseWave(ctx: AudioContext, duty: number): PeriodicWave {
+  let w = _pulseWaves.get(duty);
+  if (!w) {
+    const N = 64;
+    const real = new Float32Array(N);
+    const imag = new Float32Array(N);
+    for (let n = 1; n < N; n++) {
+      imag[n] = (2 / (n * Math.PI)) * Math.sin(Math.PI * n * duty);
+    }
+    w = ctx.createPeriodicWave(real, imag);
+    _pulseWaves.set(duty, w);
+  }
+  return w;
+}
+
+function playChiptune(ctx: AudioContext, dest: AudioNode, note: number, at: number, durSec: number, part: number, vel: number) {
+  // [duty, 音量]。ベースはローパスで少し丸めて土台らしく。
+  const [duty, level] = part === 0 ? [0.25, 0.5] : part === 2 ? [0.125, 0.3] : [0.5, 0.48];
+  const osc = ctx.createOscillator();
+  osc.setPeriodicWave(pulseWave(ctx, duty));
+  osc.frequency.setValueAtTime(midiToFreq(note), at);
+  const g = ctx.createGain();
+  const peak = vel * level;
+  // 音符の 9 割で切る「四角い」ゲート。次の音との隙間がチップチューンの歯切れを作る。
+  const hold = Math.max(0.04, durSec * 0.9);
+  g.gain.setValueAtTime(0.0001, at);
+  g.gain.linearRampToValueAtTime(peak, at + 0.003);
+  g.gain.setValueAtTime(peak, at + hold);
+  g.gain.linearRampToValueAtTime(0.0001, at + hold + 0.012);
+  if (part === 1) {
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = 2200;
+    osc.connect(lp).connect(g).connect(dest);
+  } else {
+    osc.connect(g).connect(dest);
+  }
+  osc.start(at);
+  osc.stop(at + hold + 0.03);
+}
+
 // 再生中の状態。null なら停止中。input が各音の接続先、master はフェード用のゲイン。
 let _bgm: { trackId: BgmTrackId; input: AudioNode; master: GainNode; timer: ReturnType<typeof setInterval>; loopStart: number; index: number } | null = null;
 
@@ -832,7 +1309,8 @@ export function startBgm(trackId: BgmTrackId, elapsedSec = 0) {
     verb.normalize = false; // IR 側でエネルギーを正規化済み。ウェット量は wet.gain だけで決める
     verb.buffer = buildBoxIR(ctx);
     const wet = ctx.createGain();
-    wet.gain.value = 0.18;
+    // チップチューンは基本ドライ（ゲーム機の出力に残響は無い）。輪郭を保つためごく薄く。
+    wet.gain.value = track.voice === "chiptune" ? 0.07 : 0.18;
     tone.connect(verb).connect(wet).connect(master);
     _tines.clear();
     const input: AudioNode = tone;
@@ -855,16 +1333,25 @@ export function startBgm(trackId: BgmTrackId, elapsedSec = 0) {
         const [t, d, note, part, baseVel] = events[state.index];
         const when = state.loopStart + unitsToSec(track, t);
         const durSec = unitsToSec(track, d);
-        // 高い音ほど耳につくので、上に行くほど少し弱く叩く。
-        // 低音側は倍音を持ち上げたぶん全体の音量が増えるので、そのぶん控えめに叩く。
-        const lowness = Math.min(1, Math.max(0, (84 - note) / 22));
-        // 装飾音（トリルや走句：0.1秒未満）は軽く弾く。強く弾くと旋律より目立ってしまう。
-        // ※ 長さは減衰には使わない：オルゴールにはダンパーが無く、歯は固有の減衰で鳴り続ける。
-        const grace = durSec < 0.1 ? 0.5 : 1;
-        // 伴奏パート（part=1）は一段下げ、ベース/和音の強弱（baseVel）を反映し、柔らかく弾く。
-        const partLevel = part === 1 ? baseVel * 0.7 : 1;
-        const velocity = (1 - ((note - 62) / 29) * 0.35) * (1 - 0.15 * lowness) * grace * partLevel;
-        pluckTine(ctx, state.input, note, when, velocity, part === 1 ? 1 : 0);
+        if (track.voice === "chiptune") {
+          // チップチューンは揺らぎゼロのグリッド演奏こそが本物（ゲーム機に人間はいない）。
+          playChiptune(ctx, state.input, note, when, durSec, part, baseVel);
+        } else if (track.voice === "yobikomi") {
+          // リードは高音ほど耳に刺さるので上に行くほど少し弱く。伴奏は baseVel をそのまま使う。
+          const vel = part === 0 ? 1 - Math.min(1, Math.max(0, (note - 69) / 24)) * 0.35 : baseVel;
+          playYobikomi(ctx, state.input, note, when, durSec, part, vel);
+        } else {
+          // 高い音ほど耳につくので、上に行くほど少し弱く叩く。
+          // 低音側は倍音を持ち上げたぶん全体の音量が増えるので、そのぶん控えめに叩く。
+          const lowness = Math.min(1, Math.max(0, (84 - note) / 22));
+          // 装飾音（トリルや走句：0.1秒未満）は軽く弾く。強く弾くと旋律より目立ってしまう。
+          // ※ 長さは減衰には使わない：オルゴールにはダンパーが無く、歯は固有の減衰で鳴り続ける。
+          const grace = durSec < 0.1 ? 0.5 : 1;
+          // 伴奏パート（part=1）は一段下げ、ベース/和音の強弱（baseVel）を反映し、柔らかく弾く。
+          const partLevel = part === 1 ? baseVel * 0.7 : 1;
+          const velocity = (1 - ((note - 62) / 29) * 0.35) * (1 - 0.15 * lowness) * grace * partLevel;
+          pluckTine(ctx, state.input, note, when, velocity, part === 1 ? 1 : 0);
+        }
         state.index++;
         // 末尾まで予約したら、次のループの先頭へ折り返す（継ぎ目なくつながる）。
         if (state.index >= events.length) {

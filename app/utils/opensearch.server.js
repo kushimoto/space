@@ -153,6 +153,52 @@ export async function shipDoc(type, rawDoc) {
   }
 }
 
+/**
+ * 低レベル REST 呼び出し。index の一覧取得・削除など「ドキュメント投入以外」の
+ * index 操作を行う上位モジュール（log-retention.server.js）のための共通口。
+ * 認証ヘッダと接続先の解決をここ一箇所に閉じ込めるため、上位は OPENSEARCH_* を直接読まない。
+ * 未設定時は null を返す（呼び出し側が「未設定」として扱う）。
+ */
+export async function osFetch(path, init = {}, timeoutMs = 10_000) {
+  if (!OS_URL) return null;
+  return fetch(`${OS_URL}${path}`, {
+    ...init,
+    headers: { "content-type": "application/json", ...authHeader(), ...(init.headers ?? {}) },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+}
+
+/**
+ * 操作種別（action）の絞り込みクエリを組む。純粋関数（テスト対象）。
+ *
+ * 受け付ける書式（カンマ区切りで併用可）:
+ *   "space.join"                  … 完全一致
+ *   "space.join,space.leave"      … いずれか（入退室だけを見る用途）
+ *   "auth.*"                      … 前方一致（末尾 * 。auth 系すべて）
+ *
+ * action は keyword マッピングなので terms / prefix がそのまま効く。
+ * 該当なし（空文字・空白のみ）のときは null を返す＝絞り込まない。
+ */
+export function buildActionFilter(action) {
+  if (typeof action !== "string") return null;
+  const parts = action
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return null;
+
+  const exact = parts.filter((a) => !a.endsWith("*"));
+  const prefixes = parts.filter((a) => a.endsWith("*")).map((a) => a.slice(0, -1)).filter(Boolean);
+
+  const should = [];
+  if (exact.length === 1) should.push({ term: { action: exact[0] } });
+  else if (exact.length > 1) should.push({ terms: { action: exact } });
+  for (const p of prefixes) should.push({ prefix: { action: p } });
+  if (should.length === 0) return null;
+  if (should.length === 1) return should[0];
+  return { bool: { should, minimum_should_match: 1 } };
+}
+
 // 管理ダッシュボードのログ検索。IP / アカウントで横断照合できる。
 export async function searchLogs(params) {
   if (!OS_URL) return { ok: false, total: 0, hits: [], error: "OPENSEARCH_URL が未設定です。" };
@@ -185,7 +231,10 @@ export async function searchLogs(params) {
       },
     });
   }
-  if (params.action) filter.push({ term: { action: params.action } });
+  const actionFilter = buildActionFilter(params.action);
+  if (actionFilter) filter.push(actionFilter);
+  // 対象（いまはスペース）での絞り込み。「このスペースの入退室だけ」を出すのに使う。
+  if (params.target) filter.push({ term: { "target.id": params.target } });
   if (params.outcome) filter.push({ term: { outcome: params.outcome } });
   if (params.level) filter.push({ term: { level: params.level } });
   if (params.from || params.to) {

@@ -1,8 +1,12 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  /* 絵文字は "Noto Color Emoji"（Android の絵文字・root.tsx で Web フォント読み込み）を
+     OS 標準絵文字より先に置き、チャット入力・本文含めアプリ全体で Android 版の見た目に統一する。
+     欧文・数字は先頭の Inter が勝つので影響しない。かな漢字はどの絵文字フォントにも無いので
+     ui-sans-serif 以降へ抜ける。 */
+  --font-sans: "Inter", "Noto Color Emoji", ui-sans-serif, system-ui, sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol";
 
   /* リアクション絵文字は OS 標準フォント任せだと iOS(Apple Color Emoji) と
      Android(Noto Color Emoji) で見た目が別物になるため、Web フォントの

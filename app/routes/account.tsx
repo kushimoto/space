@@ -22,6 +22,7 @@ import { formatJst } from "~/utils/datetime";
 import { deleteUserAccount } from "~/utils/account.server";
 import { SuspendedNotice } from "~/components/suspended-notice";
 import type { Route } from "./+types/account";
+import { Avatar } from "~/components/avatar";
 
 // 📥 アカウント管理画面のデータ取得（ログイン中のホスト本人専用）
 export async function loader({ request }: Route.LoaderArgs) {
@@ -32,7 +33,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const user = await db.user.findUnique({ where: { id: userId } });
   // アカウントが（別端末で削除された等で）存在しない場合はセッションを破棄して追い返す
   if (!user) {
-    return redirect("/spaces", { headers: { "Set-Cookie": await destroySession(session) } });
+    return redirect("/", { headers: { "Set-Cookie": await destroySession(session) } });
   }
 
   // 🚫 凍結中はアカウント管理も開かせない（§3.7）。解除の問い合わせ先は凍結画面に出す。
@@ -69,7 +70,7 @@ export async function action({ request }: Route.ActionArgs) {
 
   const user = await db.user.findUnique({ where: { id: userId } });
   if (!user) {
-    return redirect("/spaces", { headers: { "Set-Cookie": await destroySession(session) } });
+    return redirect("/", { headers: { "Set-Cookie": await destroySession(session) } });
   }
 
   const formData = await request.formData();
@@ -123,7 +124,7 @@ export async function action({ request }: Route.ActionArgs) {
       target: { type: "user", id: user.id, name: user.username },
     });
     // セッションを完全破棄してトップへ
-    return redirect("/spaces", { headers: { "Set-Cookie": await destroySession(session) } });
+    return redirect("/", { headers: { "Set-Cookie": await destroySession(session) } });
   }
 
   return data({ ok: true });
@@ -178,7 +179,7 @@ function AccountSettings({ actionData }: { actionData: Route.ComponentProps["act
 
         {/* プロフィール */}
         <section className="bg-slate-800 border border-slate-700 rounded-xl p-5 flex items-center gap-4">
-          <img src={user.profileImageUrl} className="w-16 h-16 rounded-full shrink-0" alt="" />
+          <Avatar src={user.profileImageUrl} className="w-16 h-16 rounded-full shrink-0" />
           <div className="min-w-0">
             <p className="font-bold text-lg truncate">{user.name}</p>
             <p className="text-sm text-slate-400 truncate">@{user.username}</p>

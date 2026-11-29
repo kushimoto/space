@@ -5,6 +5,7 @@ import type { Route } from "./+types/signup.complete";
 import { getSessionFromRequest, commitSession } from "~/utils/session.server";
 import { consumeTokenAndLogin } from "~/utils/registration.server";
 import { LegalConsentCheckbox, CONSENT_FIELD, isConsentChecked } from "~/components/legal-consent";
+import { Avatar } from "~/components/avatar";
 
 export async function loader({ request }: Route.LoaderArgs) {
   const session = await getSessionFromRequest(request);
@@ -58,7 +59,7 @@ export default function SignupComplete({ actionData }: Route.ComponentProps) {
         <div className="text-center space-y-2">
           <h2 className="text-xl font-bold">連携中のXアカウントを確認</h2>
           <div className="inline-flex items-center gap-3 max-w-full bg-slate-700/40 p-3 rounded-lg border border-slate-700 mx-auto">
-            <img src={tempXUser.profileImageUrl} className="w-10 h-10 rounded-full shrink-0" alt="" />
+            <Avatar src={tempXUser.profileImageUrl} className="w-10 h-10 rounded-full shrink-0" />
             <div className="text-left min-w-0">
               <p className="font-bold text-sm truncate">{tempXUser.name}</p>
               <p className="text-xs text-slate-400 truncate">@{tempXUser.username}</p>

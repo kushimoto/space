@@ -2,7 +2,7 @@
 // 対象: access-log.server.js（isLoggablePath / resolveIp）, opensearch.server.js（isValidIp）。
 import { describe, it, expect } from "vitest";
 import { isLoggablePath, resolveIp } from "../access-log.server.js";
-import { isValidIp } from "../opensearch.server.js";
+import { isValidIp, buildActionFilter } from "../opensearch.server.js";
 
 describe("isLoggablePath", () => {
   it("通常のドキュメント/データ経路は記録対象", () => {
@@ -44,6 +44,42 @@ describe("resolveIp", () => {
 
   it("解決不能なら unknown", () => {
     expect(resolveIp({}, undefined)).toBe("unknown");
+  });
+});
+
+describe("buildActionFilter", () => {
+  it("単一の action は term で完全一致", () => {
+    expect(buildActionFilter("space.join")).toEqual({ term: { action: "space.join" } });
+  });
+
+  it("カンマ区切りは terms（入退室だけを見る用途）", () => {
+    expect(buildActionFilter("space.join,space.leave")).toEqual({ terms: { action: ["space.join", "space.leave"] } });
+  });
+
+  it("末尾 * は前方一致（auth 系すべて）", () => {
+    expect(buildActionFilter("auth.*")).toEqual({ prefix: { action: "auth." } });
+  });
+
+  it("完全一致と前方一致の併用は should で OR", () => {
+    expect(buildActionFilter("space.join, admin.*")).toEqual({
+      bool: {
+        should: [{ term: { action: "space.join" } }, { prefix: { action: "admin." } }],
+        minimum_should_match: 1,
+      },
+    });
+  });
+
+  it("空・空白・非文字列・* だけは絞り込まない（null）", () => {
+    expect(buildActionFilter("")).toBeNull();
+    expect(buildActionFilter("   ")).toBeNull();
+    expect(buildActionFilter(",,")).toBeNull();
+    expect(buildActionFilter("*")).toBeNull();
+    expect(buildActionFilter(undefined)).toBeNull();
+    expect(buildActionFilter(null)).toBeNull();
+  });
+
+  it("前後の空白は無視する（コピペした値でも効く）", () => {
+    expect(buildActionFilter(" space.join , space.leave ")).toEqual({ terms: { action: ["space.join", "space.leave"] } });
   });
 });
 

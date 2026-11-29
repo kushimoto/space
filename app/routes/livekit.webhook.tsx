@@ -10,8 +10,9 @@
 // 設定: .devcontainer/livekit.yaml の `webhook.urls` にこのURLを登録する。
 //   検証は WebhookReceiver が Authorization ヘッダ(JWT)と本文ハッシュで行う。
 
-import { WebhookReceiver } from "livekit-server-sdk";
-import { handleJoin, handleLeave, clearRoom } from "~/utils/presence.server";
+import { WebhookReceiver, TrackSource } from "livekit-server-sdk";
+import { handleJoin, handleLeave, clearRoom, spaceNameForLog } from "~/utils/presence.server";
+import { clearScreenShareLock } from "~/utils/screen-share.server";
 import { logRoomEvent } from "~/utils/log.server";
 import type { Route } from "./+types/livekit.webhook";
 
@@ -72,18 +73,35 @@ export async function action({ request }: Route.ActionArgs) {
             name: p.name || null,
             profileImageUrl: meta.profileImageUrl,
           });
+          // 🖥 配信者がタブを閉じた・落ちた場合の後始末。これが無いと枠が埋まったままになり
+          //   誰も画面配信できなくなる。クライアントの自己申告に頼らずここで確実に空ける。
+          //   ⚠️ 退室は presence 側で猶予デバウンスしているが、枠はデバウンスしない。
+          //     瞬断で枠が空くのは「取り直せばよい」だけだが、枠が残るのは詰みになるため。
+          void clearScreenShareLock(spaceId, p.identity);
         }
         break;
 
+      // 🖥 ブラウザの「共有を停止」バーやトラック側の終了で公開が止まったとき。
+      //   通常はクライアントが release を投げるが、それが届かない経路（クラッシュ直前など）
+      //   でも枠を空けられるようにサーバ権威のイベントでも拾う。
+      case "track_unpublished":
+        if (spaceId && p && event.track?.source === TrackSource.SCREEN_SHARE) {
+          void clearScreenShareLock(spaceId, p.identity);
+        }
+        break;
+
+      // ルームの開始/終了も、監査ログでスペースIDだけだと追えないので名前を添える（§6.8）。
       case "room_finished":
         if (spaceId) {
+          const spaceName = await spaceNameForLog(spaceId); // clearRoom より前に引く（行が消えていれば null）
           clearRoom(spaceId);
-          logRoomEvent({ action: "space.room-finished", spaceId });
+          void clearScreenShareLock(spaceId);
+          logRoomEvent({ action: "space.room-finished", spaceId, spaceName });
         }
         break;
 
       case "room_started":
-        if (spaceId) logRoomEvent({ action: "space.room-started", spaceId });
+        if (spaceId) logRoomEvent({ action: "space.room-started", spaceId, spaceName: await spaceNameForLog(spaceId) });
         break;
 
       default:

@@ -7,8 +7,15 @@ import { isbot } from "isbot";
 import type { RenderToPipeableStreamOptions } from "react-dom/server";
 import { renderToPipeableStream } from "react-dom/server";
 import { logSystem } from "./utils/log.server";
+import { startRetentionScheduler } from "./utils/log-retention-sweeper.server";
 
 export const streamTimeout = 5_000;
+
+// ログの保存期間スイープ（§6.10）を開始する。
+// このモジュールはサーバービルドの読み込み時に一度だけ評価されるため、ここが「起動フック」になる
+// （本番は server.js の `import("./build/server/index.js")` 時点、開発は初回リクエスト時）。
+// 二重起動と OpenSearch 未設定は startRetentionScheduler 側で弾く。
+startRetentionScheduler();
 
 export default function handleRequest(
   request: Request,

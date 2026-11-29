@@ -1,7 +1,7 @@
 // app/routes/auth.twitter.callback.tsx
 import { redirect, data } from "react-router";
 import { getSessionFromRequest, commitSession } from "~/utils/session.server";
-import { SPACE_PATH_RE } from "~/utils/routing";
+import { SPACE_PATH_RE, safeRedirectTo } from "~/utils/routing";
 import { db } from "~/utils/db.server";
 import { logOperation, logSystem } from "~/utils/log.server";
 import type { Route } from "./+types/auth.twitter.callback";
@@ -94,8 +94,9 @@ export async function loader({ request }: Route.LoaderArgs) {
   session.unset("oauth_state");
   session.unset("oauth_code_verifier");
 
-  // 本来ユーザーが行きたかった遷移先URLを取得
-  const redirectTo = session.get("auth_redirect_to") || "/spaces";
+  // 本来ユーザーが行きたかった遷移先URLを取得（読むときも検査する：`/spaces.data` のような
+  // 単一フェッチの内部 URL を掴んだままの古い Cookie でも、ここで人が開ける URL に直る）
+  const redirectTo = safeRedirectTo(session.get("auth_redirect_to"));
 
   if (existingUser) {
     // 👑 1. 既存のホスト：裏でアカウント情報を最新にしてそのまま通過

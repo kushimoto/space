@@ -19,6 +19,7 @@ import {
   LockClosedIcon,
   DocumentMagnifyingGlassIcon,
   EnvelopeIcon,
+  FaceSmileIcon,
 } from "@heroicons/react/24/outline";
 import { getRoomService } from "~/utils/livekit.server";
 import { getSessionFromRequest, commitSession } from "~/utils/session.server";
@@ -28,6 +29,7 @@ import { suspendUser, unsuspendUser, deleteUserAccount } from "~/utils/account.s
 import { logOperation } from "~/utils/log.server";
 import type { Route } from "./+types/admin";
 import { formatJst } from "~/utils/datetime";
+import { Avatar } from "~/components/avatar";
 
 // 管理者パスワードの定数時間比較（タイミング攻撃対策）。長さ不一致・非文字列は不一致扱い。
 function timingSafeStrEqual(a: unknown, b: unknown): boolean {
@@ -326,11 +328,25 @@ function AdminDashboard({ activeSpaces, endedSpaces, tokens, users }: LoaderOk) 
               SMTP設定
             </Link>
             <Link
+              to="/admin/emoji"
+              className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+            >
+              <FaceSmileIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+              カスタム絵文字
+            </Link>
+            <Link
               to="/admin/logs"
               className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
             >
               <DocumentMagnifyingGlassIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
               監査ログ
+            </Link>
+            <Link
+              to="/admin/retention"
+              className="inline-flex items-center gap-1.5 text-xs px-3 py-2 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+            >
+              <ClockIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ログ保存期間
             </Link>
             <Form method="post">
               <input type="hidden" name="intent" value="admin-logout" />
@@ -406,7 +422,7 @@ function AdminDashboard({ activeSpaces, endedSpaces, tokens, users }: LoaderOk) 
                   className="bg-slate-800 border border-slate-700 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="flex items-start gap-3 min-w-0">
-                    <img src={u.profileImageUrl || "/default-avatar.svg"} className="w-10 h-10 rounded-full shrink-0" alt="" />
+                    <Avatar src={u.profileImageUrl} className="w-10 h-10 rounded-full shrink-0" />
                     <div className="min-w-0">
                       <p className="font-semibold truncate">
                         {u.name}

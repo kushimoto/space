@@ -16,6 +16,8 @@ import {
 } from "@heroicons/react/24/outline";
 import { useConfirm } from "~/components/alert";
 import { formatDuration } from "~/utils/message-format";
+import { Avatar } from "~/components/avatar";
+import { LegalFooter } from "~/components/legal-document";
 
 // ⏱ 経過時間の表示。SSRとの不一致を避けるため初期値は開始時刻（=00:00）にし、
 // マウント後に実時刻で1秒ごとに更新する。
@@ -46,7 +48,7 @@ export function SpaceEndedStatus({ space, durationSec, totalParticipants, endedA
           ■ 終了しました
         </span>
         <div className="flex flex-col items-center gap-3">
-          <img src={avatar} className="w-16 h-16 rounded-full object-cover border border-slate-600" alt="" />
+          <Avatar src={avatar} className="w-16 h-16 rounded-full object-cover border border-slate-600" />
           <div className="min-w-0">
             <h1 className="text-xl font-extrabold wrap-break-word">{space.name}</h1>
             <p className="text-sm text-slate-400 mt-1">
@@ -77,6 +79,67 @@ export function SpaceEndedStatus({ space, durationSec, totalParticipants, endedA
   );
 }
 
+// 🔓 未認証で開いたときの「概要」画面（開催中のスペース）。
+//
+// ここに出してよいのは **URL を知っている誰に見えても構わない情報だけ**＝タイトル・ホスト・
+// 開催中か・いま何人いるか。参加者が誰かや会話の中身は含めない（loader 側でも返していない）。
+// 終了済みのスペースは認証の有無に関わらず SpaceEndedStatus を出すので、ここは開催中専用。
+//
+// ゲストは「利用をもって同意」の扱いなので、入室前に規約へ到達できる導線を必ず置く（§3 法務）。
+export function SpacePreview({
+  space, liveCount,
+}: {
+  space: { id: string; name: string; user: { name: string | null; username: string | null; profileImageUrl: string | null } };
+  liveCount: number | null;
+}) {
+  const avatar = (space.user?.profileImageUrl || "").replace("_normal", "_400x400") || "/default-avatar.svg";
+  // 参加は X 認証へ。戻り先を渡して、認証後そのままこの部屋へ入れる（ゲスト直通経路）。
+  const joinHref = `/auth/twitter?redirectTo=${encodeURIComponent(`/spaces/${space.id}`)}`;
+  return (
+    <div className="min-h-screen bg-slate-900 text-white flex items-center justify-center p-4 sm:p-8">
+      <div className="w-full max-w-md bg-slate-800/60 border border-slate-700 rounded-2xl p-6 sm:p-8 text-center space-y-6">
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-rose-300 bg-rose-500/10 px-3 py-1 rounded-full border border-rose-500/30">
+          <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" aria-hidden="true" />
+          開催中
+        </span>
+        <div className="flex flex-col items-center gap-3">
+          <Avatar src={avatar} className="w-16 h-16 rounded-full object-cover border border-slate-600" />
+          <div className="min-w-0">
+            <h1 className="text-xl font-extrabold wrap-break-word">{space.name}</h1>
+            <p className="text-sm text-slate-400 mt-1">
+              Host: {space.user?.name} <span className="text-slate-500">@{space.user?.username}</span>
+            </p>
+          </div>
+        </div>
+
+        {/* 人数は LiveKit から取れなかったとき null になる。0人と区別して、その場合は出さない。 */}
+        {liveCount !== null && (
+          <div className="bg-slate-900/60 border border-slate-700 rounded-xl p-4">
+            <p className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">いま参加している人</p>
+            <p className="text-2xl font-extrabold mt-1 tabular-nums">
+              {liveCount}<span className="text-sm font-bold text-slate-400 ml-0.5">人</span>
+            </p>
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <a href={joinHref} className="block w-full bg-indigo-600 hover:bg-indigo-500 py-3 rounded-xl font-bold transition-colors">
+            𝕏 でサインインして参加する
+          </a>
+          <p className="text-[11px] text-slate-500">
+            会話・チャット・参加者一覧はサインイン後に表示されます。
+          </p>
+        </div>
+
+        <Link to="/spaces" className="block text-xs text-slate-400 hover:text-slate-200 transition-colors">
+          ほかのスペースを見る
+        </Link>
+        <LegalFooter />
+      </div>
+    </div>
+  );
+}
+
 // 入退室記録。LiveKit webhook が確定・保存した DB イベント（loader 経由）から描画する。
 //   サーバ側で猶予つきデバウンス済みのため、意図せぬリロード/瞬断は含まれない。
 //   5秒ごとの loader 再検証で、ほぼ即時に最新へ更新される（全ユーザー同一内容）。
@@ -101,7 +164,7 @@ export function PresenceLog({ events }: { events: PresenceEvent[] }) {
               ) : (
                 <ArrowRightEndOnRectangleIcon className="w-4 h-4 shrink-0 text-emerald-400" aria-hidden="true" />
               )}
-              <img src={e.profileImageUrl || "/default-avatar.svg"} className="w-5 h-5 rounded-full shrink-0" alt="" />
+              <Avatar src={e.profileImageUrl} className="w-5 h-5 rounded-full shrink-0" />
               <span className="text-slate-200 truncate min-w-0 flex-1">{e.name || "参加者"}</span>
               <span className="shrink-0 text-slate-400">{e.kind === "join" ? "入室" : "退室"}</span>
               {e.at && (
@@ -226,7 +289,7 @@ export function NudgeModal({
         <BellAlertIcon className="w-10 h-10 mx-auto mb-2 text-amber-400" aria-hidden="true" />
         <h2 className="text-lg font-extrabold text-amber-400">入室の催促が届いています</h2>
         <div className="flex items-center justify-center gap-3 mt-4">
-          <img src={nudge.profileImageUrl || "/default-avatar.svg"} className="w-12 h-12 rounded-full object-cover border border-slate-600" alt="" />
+          <Avatar src={nudge.profileImageUrl} className="w-12 h-12 rounded-full object-cover border border-slate-600" />
           <div className="min-w-0 text-left">
             <p className="font-bold wrap-break-word">{nudge.userName || nudge.userId}</p>
             <p className="text-xs text-slate-400">さんが入室を待っています</p>

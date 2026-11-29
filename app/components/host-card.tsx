@@ -5,6 +5,7 @@
 // 解除の intent はページごとに異なる（account: "unfollow-notify" / following: "unfollow"）ため prop で受け取る。
 
 import { Form } from "react-router";
+import { Avatar } from "~/components/avatar";
 
 export type NotifyFollowItem = {
   id: string;
@@ -18,11 +19,7 @@ export function NotifyFollowCard({ follow, unfollowIntent }: { follow: NotifyFol
   return (
     <li className="flex items-center justify-between gap-3 bg-slate-800 border border-slate-700 rounded-xl p-3">
       <div className="flex items-center gap-3 min-w-0">
-        <img
-          src={follow.hostProfileImageUrl || "/default-avatar.svg"}
-          className="w-10 h-10 rounded-full shrink-0"
-          alt=""
-        />
+        <Avatar src={follow.hostProfileImageUrl} className="w-10 h-10 rounded-full shrink-0" />
         <div className="min-w-0">
           <p className="font-semibold truncate">{follow.hostName || follow.hostUsername || follow.hostXId}</p>
           {follow.hostUsername && <p className="text-xs text-slate-400 truncate">@{follow.hostUsername}</p>}

@@ -15,7 +15,12 @@ export default [
     route("account", "routes/account.tsx"),
     route("admin", "routes/admin.tsx"),
     route("admin/logs", "routes/admin.logs.tsx"),
+    route("admin/retention", "routes/admin.retention.tsx"),
     route("admin/smtp", "routes/admin.smtp.tsx"),
+    route("admin/emoji", "routes/admin.emoji.tsx"),
+    // 静的な "request" が動的な ":name" より優先される（絵文字名 "request" は予約語として拒否）
+    route("emoji/request", "routes/emoji.request.tsx"),
+    route("emoji/:name", "routes/emoji.$name.tsx"),
     route("terms", "routes/terms.tsx"),
     route("privacy", "routes/privacy.tsx"),
     route("livekit/webhook", "routes/livekit.webhook.tsx"),
