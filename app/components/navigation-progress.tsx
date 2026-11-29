@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { useNavigation } from "react-router";
 
-// 一瞬で終わる遷移でバーがちらつかないよう、この時間を超えて待たされたときだけ表示する。
+// 一瞬で終わる遷移でスピナーがちらつかないよう、この時間を超えて待たされたときだけ表示する。
 const SHOW_DELAY_MS = 150;
 
 /**
  * ページ遷移（リンク・フォーム送信によるローダー/アクションの待ち）のあいだ、
- * 画面上端に読み込み中のバーを出す。全ルート共通なので root.tsx に 1 つだけ置く。
+ * 画面中央に読み込み中のスピナーを出す。全ルート共通なので root.tsx に 1 つだけ置く。
  */
 export function NavigationProgress() {
   const navigation = useNavigation();
@@ -25,14 +25,15 @@ export function NavigationProgress() {
   if (!visible) return null;
 
   return (
+    // 画面中央に重ねるが、操作は妨げない（pointer-events-none）。
     <div
-      role="progressbar"
+      role="status"
       aria-label="ページを読み込み中"
-      aria-busy="true"
-      // body の safe-area 余白は position:fixed に効かないので、ノッチの下に来るよう直接指定する。
-      className="fixed inset-x-0 top-[env(safe-area-inset-top)] z-[100] h-[3px] overflow-hidden bg-indigo-500/20 pointer-events-none"
+      className="fixed inset-0 z-[100] flex items-center justify-center pointer-events-none"
     >
-      <div className="h-full w-2/5 rounded-full bg-indigo-400 shadow-[0_0_8px_rgb(129_140_248/0.8)] animate-nav-progress motion-reduce:w-full motion-reduce:animate-pulse" />
+      <div className="rounded-2xl bg-slate-800/90 p-4 shadow-2xl ring-1 ring-white/10">
+        <div className="h-8 w-8 rounded-full border-4 border-indigo-400 border-t-transparent animate-spin motion-reduce:animate-pulse" />
+      </div>
     </div>
   );
 }
